@@ -418,6 +418,8 @@ func renderAdd(kind string, d addData) (scaffold.Files, error) {
 	}
 	out := scaffold.Files{}
 	for rel, b := range files {
+		// A directory is a package: lower-case, no separators.
+		rel = strings.ReplaceAll(rel, "_name_/", d.N.Pkg+"/")
 		out[strings.ReplaceAll(rel, "_name_", d.N.Snake)] = b
 	}
 	return out, nil
@@ -434,20 +436,21 @@ func addDomain(root *os.Root, p serviceParams, name, plural string) (*change, er
 			return nil, err
 		}
 	}
-	files, err := renderDomain(p, e, version, false)
+	files, ports, err := renderDomain(p, e, version, false)
 	if err != nil {
 		return nil, err
 	}
 	newStore := "memstore.New" + e.Names + "()"
 	switch {
 	case p.Postgres():
-		newStore = "pgstore.New" + e.Names + "(d.pool)"
+		newStore = "postgres.New" + e.Names + "(d.pool)"
 	case p.MySQL():
-		newStore = "mysqlstore.New" + e.Names + "(d.db)"
+		newStore = "mysql.New" + e.Names + "(d.db)"
 	}
 	return &change{files: files, inserts: []insertion{
-		{"internal/app/app.go", "zen:stores", e.Camels + " := " + newStore},
-		{"internal/app/app.go", "zen:services", "service.New" + e.Name + "Service(" + e.Camels + "),"},
+		{"internal/usecases/ports.go", "zen:ports", ports},
+		{"internal/bootstrap/bootstrap.go", "zen:stores", e.Camels + " := " + newStore},
+		{"internal/bootstrap/bootstrap.go", "zen:services", "services.New" + e.Name + "Service(usecases.New" + e.Names + "(" + e.Camels + ")),"},
 	}}, nil
 }
 
@@ -477,7 +480,7 @@ func nextMigration(root *os.Root) (string, error) {
 // exist in the package that the new code goes to.
 var (
 	reservedConsumer = []string{"Items", "Project", "Ordered", "MaxDeliveryAttempts", "Brokers", "TLS", "Concurrency", "Subscription"}
-	reservedJob      = []string{"Job", "Run", "Heartbeat"}
+	reservedJob      = []string{"Heartbeat"}
 )
 
 func addConsumer(_ *os.Root, p serviceParams, name string) (*change, error) {
@@ -526,12 +529,12 @@ func addConsumer(_ *os.Root, p serviceParams, name string) (*change, error) {
 			"LOCAL_QUEUES += " + name
 	}
 	return &change{files: files, inserts: []insertion{
-		{"internal/config/config.go", "zen:subscriptions", n.Name + " Subscription `envPrefix:\"" + strings.ToUpper(n.Snake) + "_\"`"},
-		{"internal/config/config.go", "zen:subscriptions-validate", `errs = append(errs, c.PubSub.` + n.Name + `.Validate("` + env + `"))`},
-		{"internal/config/config_test.go", "zen:subscriptions-env", envs},
-		{"internal/app/worker.go", "zen:consumers", "if err := subscribe(" + field + ".Topic, " + subArg + ", consumer.New" + n.Name + "(logger).Handler()); err != nil {\n" +
+		{"config/config.go", "zen:subscriptions", n.Name + " Subscription `envPrefix:\"" + strings.ToUpper(n.Snake) + "_\"`"},
+		{"config/config.go", "zen:subscriptions-validate", `errs = append(errs, c.PubSub.` + n.Name + `.Validate("` + env + `"))`},
+		{"config/config_test.go", "zen:subscriptions-env", envs},
+		{"internal/bootstrap/worker.go", "zen:consumers", "if err := subscribe(" + field + ".Topic, " + subArg + ", subscribers.New" + n.Name + "(logger).Handler()); err != nil {\n" +
 			"\treturn fmt.Errorf(\"" + name + " consumer: %w\", err)\n}"},
-		{"internal/app/app_test.go", "zen:subscriptions-test", n.Name + ": config.Subscription{" + test + "},"},
+		{"internal/bootstrap/bootstrap_test.go", "zen:subscriptions-test", n.Name + ": config.Subscription{" + test + "},"},
 		{"docs/ENV.md", "zen:subscriptions", strings.TrimSuffix(rows, "\n")},
 		{"Makefile", "zen:local-env", local},
 	}}, nil
@@ -556,12 +559,13 @@ func addJob(_ *os.Root, p serviceParams, name string, every time.Duration) (*cha
 		return nil, err
 	}
 	return &change{files: files, inserts: []insertion{
-		{"internal/app/worker.go", "zen:jobs", "job." + n.Name + "(logger),"},
+		{"internal/bootstrap/worker.go", "zen:jobs", "scheduler." + n.Name + "Job(logger),"},
 	}}, nil
 }
 
-// reservedTask are names whose Go identifiers already exist in package task.
-var reservedTask = []string{"Heartbeat", "Register", "Periodic"}
+// reservedTask are names whose Go identifiers already exist in package
+// scheduler.
+var reservedTask = []string{"Heartbeat"}
 
 func addTask(_ *os.Root, p serviceParams, name string, every time.Duration) (*change, error) {
 	if !p.Jobs() {
@@ -574,7 +578,8 @@ func addTask(_ *os.Root, p serviceParams, name string, every time.Duration) (*ch
 	if err != nil {
 		return nil, err
 	}
-	// The new code declares Register<Name>, <Name>Every and <name>Worker.
+	// The new code declares <Name>Task, Register<Name>Task, <Name>TaskEvery
+	// and <name>TaskWorker.
 	if slices.Contains(reservedTask, n.Name) || strings.HasPrefix(n.Name, "Register") || strings.HasSuffix(n.Name, "Every") || strings.HasSuffix(n.Name, "Worker") {
 		return nil, fmt.Errorf("task %q: the name %s is taken or clashes with the names zen generates; choose another", name, n.Name)
 	}
@@ -587,10 +592,10 @@ func addTask(_ *os.Root, p serviceParams, name string, every time.Duration) (*ch
 		return nil, err
 	}
 	c := &change{files: files, inserts: []insertion{
-		{"internal/task/task.go", "zen:tasks", "Register" + n.Name + "(reg, logger),"},
+		{"internal/scheduler/tasks.go", "zen:tasks", "Register" + n.Name + "Task(reg, logger),"},
 	}}
 	if every > 0 {
-		c.inserts = append(c.inserts, insertion{"internal/task/task.go", "zen:periodic", n.Name + "Every(),"})
+		c.inserts = append(c.inserts, insertion{"internal/scheduler/tasks.go", "zen:periodic", n.Name + "TaskEvery(),"})
 	}
 	return c, nil
 }
@@ -602,12 +607,21 @@ var reservedClient = []string{
 	"log", "otel", "pool", "pubsub", "rate-limit", "redis", "registry", "shutdown", "tel", "trusted-proxies",
 }
 
+// reservedClientPkg are the package names that deps.go imports or that the
+// service declares: a client package of that name would clash.
+var reservedClientPkg = []string{
+	"bootstrap", "cached", "config", "context", "domain", "errors", "errs", "events", "fmt", "grpcx",
+	"jobs", "lease", "log", "memstore", "migrations", "mysql", "mysqlx", "pgx", "postgres",
+	"producers", "pubsub", "redisx", "repository", "scheduler", "sdk", "server", "services", "sql",
+	"subscribers", "time", "usecases",
+}
+
 func addClient(_ *os.Root, p serviceParams, name string) (*change, error) {
 	n, err := newName(name)
 	if err != nil {
 		return nil, err
 	}
-	if slices.Contains(reservedClient, name) || token.IsKeyword(n.Lower) {
+	if slices.Contains(reservedClient, name) || slices.Contains(reservedClientPkg, n.Pkg) || token.IsKeyword(n.Lower) || token.IsKeyword(n.Pkg) {
 		return nil, fmt.Errorf("client %q: the name is taken by the service's own settings or by Go; choose another", name)
 	}
 	env := strings.ToUpper(n.Snake) + "_"
@@ -616,23 +630,25 @@ func addClient(_ *os.Root, p serviceParams, name string) (*change, error) {
 		return nil, err
 	}
 	field := "cfg.Clients." + n.Name
+	pkg := `"` + p.Module + `/internal/external/` + n.Pkg + `"`
 	rows := "| `" + env + "ADDR` | (required) | Target of the " + n.Words + " service, `host:port` or `dns:///host:port` (a headless service spreads calls over every pod) |\n" +
 		"| `" + env + "TIMEOUT` | `10s` | Deadline of " + n.Words + " calls that have none of their own |\n" +
 		"| `" + env + "INSECURE` | `false` | Plaintext; only behind a service mesh that does mTLS, or for a local server |\n" +
 		"| `" + env + "CA_FILE` | | PEM file of the CAs of the " + n.Words + " server's certificate; empty means the system roots |"
 	return &change{files: files, inserts: []insertion{
-		{"internal/config/config.go", "zen:clients", n.Name + " Client `envPrefix:\"" + env + "\"`"},
-		{"internal/config/config.go", "zen:clients-validate", `errs = append(errs, c.Clients.` + n.Name + `.Validate("` + env + `"))`},
-		{"internal/config/config_test.go", "zen:clients-env", `"` + env + `ADDR": "` + name + `:443",`},
-		{"internal/config/config_test.go", "zen:clients-validate-test", `{"` + n.Words + ` address required", with("` + env + `ADDR", ""), "` + env + `ADDR"},`},
-		{"internal/app/deps.go", "zen:client-fields", n.Lower + " *grpcx.Conn"},
-		{"internal/app/deps.go", "zen:client-open", "\nd." + n.Lower + ", err = open" + n.Name + "Client(" + field + ", logger, d.tel)\n" +
+		{"config/config.go", "zen:clients", n.Name + " Client `envPrefix:\"" + env + "\"`"},
+		{"config/config.go", "zen:clients-validate", `errs = append(errs, c.Clients.` + n.Name + `.Validate("` + env + `"))`},
+		{"config/config_test.go", "zen:clients-env", `"` + env + `ADDR": "` + name + `:443",`},
+		{"config/config_test.go", "zen:clients-validate-test", `{"` + n.Words + ` address required", with("` + env + `ADDR", ""), "` + env + `ADDR"},`},
+		{"internal/bootstrap/deps.go", "zen:client-fields", n.Lower + " *grpcx.Conn"},
+		{"internal/bootstrap/deps.go", "zen:client-open", "\nd." + n.Lower + ", err = " + n.Pkg + ".Open(" + field + ", logger, d.tel)\n" +
 			"if err != nil {\n\treturn d, err\n}\nd.onClose(d." + n.Lower + ".Close)"},
-		{"internal/app/app_test.go", "zen:clients-test", n.Name + `: config.Client{Addr: "passthrough:///` + name + `", Insecure: true},`},
+		{"internal/bootstrap/bootstrap_test.go", "zen:clients-test", n.Name + `: config.Client{Addr: "passthrough:///` + name + `", Insecure: true},`},
 		{"docs/ENV.md", "zen:clients", rows},
 		{"Makefile", "zen:local-env", "LOCAL_ENV += " + env + "ADDR=localhost:10001 " + env + "INSECURE=true # a local " + n.Words + " server"},
+		{"internal/bootstrap/deps.go", "zen:client-packages", pkg},
 	}, once: []insertion{
-		{"internal/app/deps.go", "zen:client-imports", `"github.com/dungnh3/kitchen/grpcx"`},
+		{"internal/bootstrap/deps.go", "zen:client-imports", `"github.com/dungnh3/kitchen/grpcx"`},
 	}}, nil
 }
 
@@ -656,15 +672,16 @@ func durationCode(d time.Duration) string {
 // tests. Production secrets come from the sender.
 const localWebhookSecret = "whsec_emVuLWxvY2FsLXdlYmhvb2stc2VjcmV0" //nolint:gosec // G101: a public value for local runs and tests
 
-// addWebhook adds a receiver in internal/inbound. The first one also adds
-// the package's shared file.
+// addWebhook adds a receiver in internal/services. The first one also adds
+// the shared webhook file.
 func addWebhook(root *os.Root, p serviceParams, name string) (*change, error) {
 	n, err := newName(name)
 	if err != nil {
 		return nil, err
 	}
-	// The new code declares <Name>, <Name>Route, New<Name> and <name>Event
-	// next to verified and NewDedup.
+	// The new code declares <Name>Webhook, <Name>WebhookRoute,
+	// New<Name>Webhook and <name>WebhookEvent next to webhookVerified,
+	// NewWebhookDedup and the services of the domains.
 	if n.Name == "Dedup" || strings.HasSuffix(n.Name, "Route") || strings.HasSuffix(n.Name, "Event") || token.IsKeyword(n.Lower) {
 		return nil, fmt.Errorf("webhook %q: the name clashes with the names zen generates; choose another", name)
 	}
@@ -674,7 +691,7 @@ func addWebhook(root *os.Root, p serviceParams, name string) (*change, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := root.Stat(filepath.FromSlash("internal/inbound/inbound.go")); errors.Is(err, fs.ErrNotExist) {
+	if _, err := root.Stat(filepath.FromSlash("internal/services/webhook.go")); errors.Is(err, fs.ErrNotExist) {
 		base, err := renderAdd("inbound", d)
 		if err != nil {
 			return nil, err
@@ -687,23 +704,21 @@ func addWebhook(root *os.Root, p serviceParams, name string) (*change, error) {
 	open := ""
 	if p.Redis() {
 		dedup = n.Lower + "Dedup"
-		open = dedup + `, err := inbound.NewDedup(d.redis, Name, "` + name + `")` + "\n" +
+		open = dedup + `, err := services.NewWebhookDedup(d.redis, Name, "` + name + `")` + "\n" +
 			"if err != nil {\n\treturn fmt.Errorf(\"" + name + " webhook: %w\", err)\n}\n"
 	}
 	recv := n.Lower + "Webhook"
 	return &change{files: files, inserts: []insertion{
-		{"internal/config/config.go", "zen:webhooks", n.Name + " Webhook `envPrefix:\"" + env + "\"`"},
-		{"internal/config/config.go", "zen:webhooks-validate", `errs = append(errs, c.Webhooks.` + n.Name + `.Validate("` + env + `"))`},
-		{"internal/config/config_test.go", "zen:webhooks-env", `"` + env + `SECRET": "` + localWebhookSecret + `",`},
-		{"internal/config/config_test.go", "zen:webhooks-validate-test", `{"` + n.Words + ` webhook secret required", with("` + env + `SECRET", ""), "` + env + `SECRET"},` + "\n" +
+		{"config/config.go", "zen:webhooks", n.Name + " Webhook `envPrefix:\"" + env + "\"`"},
+		{"config/config.go", "zen:webhooks-validate", `errs = append(errs, c.Webhooks.` + n.Name + `.Validate("` + env + `"))`},
+		{"config/config_test.go", "zen:webhooks-env", `"` + env + `SECRET": "` + localWebhookSecret + `",`},
+		{"config/config_test.go", "zen:webhooks-validate-test", `{"` + n.Words + ` webhook secret required", with("` + env + `SECRET", ""), "` + env + `SECRET"},` + "\n" +
 			`{"` + n.Words + ` webhook secret invalid", with("` + env + `SECRET", "plain"), "` + env + `SECRET"},`},
-		{"internal/app/app.go", "zen:webhook-routes", "inbound." + n.Name + "Route,"},
-		{"internal/app/app.go", "zen:webhooks", open + recv + ", err := inbound.New" + n.Name + "(cfg.Webhooks." + n.Name + ", errh, " + dedup + ", logger)\n" +
-			"if err != nil {\n\treturn err\n}\nservices = append(services, " + recv + ")"},
-		{"internal/app/app_test.go", "zen:webhooks-test", n.Name + `: config.Webhook{Secrets: []string{"` + localWebhookSecret + `"}},`},
+		{"internal/bootstrap/bootstrap.go", "zen:webhook-routes", "services." + n.Name + "WebhookRoute,"},
+		{"internal/bootstrap/bootstrap.go", "zen:webhooks", open + recv + ", err := services.New" + n.Name + "Webhook(cfg.Webhooks." + n.Name + ", errh, " + dedup + ", logger)\n" +
+			"if err != nil {\n\treturn err\n}\nsvcs = append(svcs, " + recv + ")"},
+		{"internal/bootstrap/bootstrap_test.go", "zen:webhooks-test", n.Name + `: config.Webhook{Secrets: []string{"` + localWebhookSecret + `"}},`},
 		{"docs/ENV.md", "zen:webhooks", "| `" + env + "SECRET` | (required) | Secrets of the " + n.Words + " webhook (`POST /webhooks/" + name + "`) |"},
 		{"Makefile", "zen:local-env", "LOCAL_ENV += " + env + "SECRET=" + localWebhookSecret + " # local only; in production the sender's secret"},
-	}, once: []insertion{
-		{"internal/app/app.go", "zen:app-imports", `"` + p.Module + `/internal/inbound"`},
 	}}, nil
 }

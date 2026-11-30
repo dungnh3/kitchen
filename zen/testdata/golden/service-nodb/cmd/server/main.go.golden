@@ -4,7 +4,7 @@
 //
 //	server [serve]           serve gRPC and REST until SIGINT or SIGTERM
 //
-// The configuration comes from environment variables; see internal/config.
+// The configuration comes from environment variables; see config.
 package main
 
 import (
@@ -17,8 +17,8 @@ import (
 
 	"github.com/dungnh3/kitchen/log"
 
-	"example.com/team/edge-gateway/internal/app"
-	"example.com/team/edge-gateway/internal/config"
+	"example.com/team/edge-gateway/config"
+	"example.com/team/edge-gateway/internal/bootstrap"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -54,7 +54,7 @@ func run(args []string) error {
 	}
 	switch {
 	case len(args) == 0 || len(args) == 1 && args[0] == "serve":
-		return app.Run(ctx, cfg, logger, version)
+		return bootstrap.Run(ctx, cfg, logger, version)
 	default:
 		return errors.New("usage: server [serve]")
 	}

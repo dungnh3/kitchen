@@ -1,0 +1,64 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/dungnh3/kitchen/errs"
+	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/webhook"
+	"google.golang.org/grpc"
+
+	"{% .Module %}/config"
+)
+
+// {% .N.Name %}WebhookRoute is the route of the {% .N.Words %} webhook. It is public for the
+// authenticator: the signature authenticates the sender.
+const {% .N.Name %}WebhookRoute = "POST /webhooks/{% .N.Kebab %}"
+
+// {% .N.Name %}Webhook receives the {% .N.Words %} webhook. It is a server.Service with a
+// plain HTTP route and no gRPC API.
+type {% .N.Name %}Webhook struct {
+	verified func(http.Handler) http.Handler
+	errh     *errs.Handler
+	logger   *log.Logger
+}
+
+// New{% .N.Name %}Webhook returns the receiver. dedup may be nil: the handler then
+// runs for every delivery, including the sender's retries.
+func New{% .N.Name %}Webhook(cfg config.Webhook, errh *errs.Handler, dedup webhook.Dedup, logger *log.Logger) (*{% .N.Name %}Webhook, error) {
+	mw, err := webhookVerified(cfg, errh, dedup, logger)
+	if err != nil {
+		return nil, fmt.Errorf("{% .N.Kebab %} webhook: %w", err)
+	}
+	return &{% .N.Name %}Webhook{verified: mw, errh: errh, logger: log.OrDefault(logger)}, nil
+}
+
+// RegisterGRPC implements server.Service; the receiver has no gRPC API.
+func (*{% .N.Name %}Webhook) RegisterGRPC(grpc.ServiceRegistrar) {}
+
+// RegisterHTTP mounts the route behind the signature check.
+func (h *{% .N.Name %}Webhook) RegisterHTTP(mux *http.ServeMux) {
+	mux.Handle({% .N.Name %}WebhookRoute, h.verified(http.HandlerFunc(h.handle)))
+}
+
+// {% .N.Lower %}WebhookEvent is the part of the payload that the handler reads.
+type {% .N.Lower %}WebhookEvent struct {
+	Type string `json:"type"`
+}
+
+// handle runs for every verified delivery. Answer 2xx only once the event
+// is handled: any other status makes the sender retry. Handle an event
+// idempotently, since a sender may deliver it more than once.
+func (h *{% .N.Name %}Webhook) handle(w http.ResponseWriter, r *http.Request) {
+	msg, _ := webhook.FromContext(r.Context())
+	var ev {% .N.Lower %}WebhookEvent
+	if err := json.Unmarshal(msg.Body, &ev); err != nil {
+		h.errh.WriteHTTP(w, r, errs.Wrap(err, errs.ErrMalformedRequest))
+		return
+	}
+	h.logger.InfoContext(r.Context(), "{% .N.Words %} webhook received",
+		log.String("webhook.id", msg.ID), log.String("webhook.type", ev.Type))
+	w.WriteHeader(http.StatusNoContent)
+}

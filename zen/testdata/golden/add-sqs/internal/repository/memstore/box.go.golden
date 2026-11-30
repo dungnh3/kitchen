@@ -1,0 +1,78 @@
+package memstore
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/dungnh3/kitchen/errs"
+	"github.com/google/uuid"
+
+	"github.com/acme/catalog/internal/domain"
+	"github.com/acme/catalog/internal/usecases"
+)
+
+// Boxes is an in-memory usecases.BoxesRepository. The zero value is not usable; call
+// NewBoxes.
+type Boxes struct {
+	mu   sync.RWMutex
+	byID map[string]domain.Box
+	now  func() time.Time
+}
+
+var _ usecases.BoxesRepository = (*Boxes)(nil)
+
+// NewBoxes returns an empty Boxes.
+func NewBoxes() *Boxes {
+	return &Boxes{byID: map[string]domain.Box{}, now: time.Now}
+}
+
+// GetBox implements usecases.BoxesRepository.
+func (s *Boxes) GetBox(_ context.Context, id string) (domain.Box, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v, ok := s.byID[id]
+	if !ok {
+		return domain.Box{}, errs.ErrNotFound
+	}
+	return v, nil
+}
+
+// ListBoxes implements usecases.BoxesRepository.
+func (s *Boxes) ListBoxes(_ context.Context, after string, limit int32) ([]domain.Box, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.Box, 0, len(s.byID))
+	for _, v := range s.byID {
+		if v.ID > after {
+			out = append(out, v)
+		}
+	}
+	slices.SortFunc(out, func(a, b domain.Box) int { return cmp.Compare(a.ID, b.ID) })
+	if len(out) > int(limit) {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// CreateBox implements usecases.BoxesRepository.
+func (s *Boxes) CreateBox(_ context.Context, title string) (domain.Box, error) {
+	v := domain.Box{ID: uuid.NewString(), Title: title, CreateTime: s.now().UTC()}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.byID[v.ID] = v
+	return v, nil
+}
+
+// DeleteBox implements usecases.BoxesRepository.
+func (s *Boxes) DeleteBox(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byID[id]; !ok {
+		return errs.ErrNotFound
+	}
+	delete(s.byID, id)
+	return nil
+}

@@ -19,7 +19,7 @@ LOCAL_ENV += USER_PROFILE_ADDR=localhost:10001 USER_PROFILE_INSECURE=true # a lo
 
 .PHONY: generate build test lint check breaking run tidy docker run-worker up down migrate-up migrate-down migrate-status
 
-# Regenerate gen/ from proto/ and internal/store/mysqlstore/sqlcdb from the SQL.
+# Regenerate pb/ from proto/ and internal/repository/mysql/sqlcdb from the SQL.
 # The generated code is committed; CI fails if it is stale.
 generate:
 	$(BUF) generate

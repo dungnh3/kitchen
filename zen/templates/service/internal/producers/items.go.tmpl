@@ -1,0 +1,34 @@
+package producers
+
+import (
+	"context"
+
+	"github.com/dungnh3/kitchen/pubsub"
+
+	"{% .Module %}/internal/domain"
+	"{% .Module %}/internal/events"
+	"{% .Module %}/internal/usecases"
+)
+
+// ItemEvents publishes the events of items to a topic.
+type ItemEvents struct {
+	pub   pubsub.Publisher
+	topic string
+}
+
+var _ usecases.ItemEvents = (*ItemEvents)(nil)
+
+// NewItemEvents returns an ItemEvents that publishes to topic through pub.
+func NewItemEvents(pub pubsub.Publisher, topic string) *ItemEvents {
+	return &ItemEvents{pub: pub, topic: topic}
+}
+
+// ItemCreated implements usecases.ItemEvents.
+func (p *ItemEvents) ItemCreated(ctx context.Context, it domain.Item) error {
+	m, err := events.NewItemCreated(it)
+	if err != nil {
+		return err
+	}
+	_, err = p.pub.Publish(ctx, p.topic, m)
+	return err
+}

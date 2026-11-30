@@ -1,0 +1,8 @@
+// Package scheduler holds the work the worker runs on its own:
+//
+// Periodic jobs (Job, RunJobs) run on one worker replica at a time: the
+// replica that holds the job's lease runs it every interval, and another
+// replica takes over when that one stops or loses the lease. A run is
+// cancelled when the lease is lost, so a run must stop promptly once its
+// context is done. "zen add job <name>" adds a job.
+package scheduler

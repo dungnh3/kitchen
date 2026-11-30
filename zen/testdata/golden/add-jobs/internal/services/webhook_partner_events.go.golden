@@ -1,0 +1,64 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/dungnh3/kitchen/errs"
+	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/webhook"
+	"google.golang.org/grpc"
+
+	"github.com/acme/mailer/config"
+)
+
+// PartnerEventsWebhookRoute is the route of the partner events webhook. It is public for the
+// authenticator: the signature authenticates the sender.
+const PartnerEventsWebhookRoute = "POST /webhooks/partner-events"
+
+// PartnerEventsWebhook receives the partner events webhook. It is a server.Service with a
+// plain HTTP route and no gRPC API.
+type PartnerEventsWebhook struct {
+	verified func(http.Handler) http.Handler
+	errh     *errs.Handler
+	logger   *log.Logger
+}
+
+// NewPartnerEventsWebhook returns the receiver. dedup may be nil: the handler then
+// runs for every delivery, including the sender's retries.
+func NewPartnerEventsWebhook(cfg config.Webhook, errh *errs.Handler, dedup webhook.Dedup, logger *log.Logger) (*PartnerEventsWebhook, error) {
+	mw, err := webhookVerified(cfg, errh, dedup, logger)
+	if err != nil {
+		return nil, fmt.Errorf("partner-events webhook: %w", err)
+	}
+	return &PartnerEventsWebhook{verified: mw, errh: errh, logger: log.OrDefault(logger)}, nil
+}
+
+// RegisterGRPC implements server.Service; the receiver has no gRPC API.
+func (*PartnerEventsWebhook) RegisterGRPC(grpc.ServiceRegistrar) {}
+
+// RegisterHTTP mounts the route behind the signature check.
+func (h *PartnerEventsWebhook) RegisterHTTP(mux *http.ServeMux) {
+	mux.Handle(PartnerEventsWebhookRoute, h.verified(http.HandlerFunc(h.handle)))
+}
+
+// partnerEventsWebhookEvent is the part of the payload that the handler reads.
+type partnerEventsWebhookEvent struct {
+	Type string `json:"type"`
+}
+
+// handle runs for every verified delivery. Answer 2xx only once the event
+// is handled: any other status makes the sender retry. Handle an event
+// idempotently, since a sender may deliver it more than once.
+func (h *PartnerEventsWebhook) handle(w http.ResponseWriter, r *http.Request) {
+	msg, _ := webhook.FromContext(r.Context())
+	var ev partnerEventsWebhookEvent
+	if err := json.Unmarshal(msg.Body, &ev); err != nil {
+		h.errh.WriteHTTP(w, r, errs.Wrap(err, errs.ErrMalformedRequest))
+		return
+	}
+	h.logger.InfoContext(r.Context(), "partner events webhook received",
+		log.String("webhook.id", msg.ID), log.String("webhook.type", ev.Type))
+	w.WriteHeader(http.StatusNoContent)
+}

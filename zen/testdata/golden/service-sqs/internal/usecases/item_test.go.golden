@@ -1,0 +1,85 @@
+package usecases_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/acme/catalog/internal/domain"
+	"github.com/acme/catalog/internal/repository/memstore"
+	"github.com/acme/catalog/internal/usecases"
+	"github.com/dungnh3/kitchen/errs"
+	"github.com/dungnh3/kitchen/log"
+)
+
+// The use cases run on the in-memory repository: no database, no network.
+
+// fakeItemEvents records the events, or fails with err.
+type fakeItemEvents struct {
+	created []domain.Item
+	err     error
+}
+
+func (f *fakeItemEvents) ItemCreated(_ context.Context, v domain.Item) error {
+	f.created = append(f.created, v)
+	return f.err
+}
+
+func TestItems(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(context.Context, *usecases.Items) error
+		want error
+	}{
+		{"create then get", func(ctx context.Context, u *usecases.Items) error {
+			v, err := u.Create(ctx, "first")
+			if err != nil {
+				return err
+			}
+			got, err := u.Get(ctx, v.ID)
+			if err == nil && got != v {
+				t.Errorf("Get = %+v, want %+v", got, v)
+			}
+			return err
+		}, nil},
+		{"get missing", func(ctx context.Context, u *usecases.Items) error {
+			_, err := u.Get(ctx, "missing")
+			return err
+		}, errs.ErrNotFound},
+		{"delete missing", func(ctx context.Context, u *usecases.Items) error {
+			return u.Delete(ctx, "missing")
+		}, errs.ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := usecases.NewItems(memstore.NewItems(), nil, log.Discard())
+			if err := tt.run(t.Context(), u); !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCreateItemPublishesEvent(t *testing.T) {
+	tests := []struct {
+		name   string
+		pubErr error
+	}{
+		{"published", nil},
+		// A failed publish is logged; the item is still created.
+		{"publish fails", errors.New("broker down")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := &fakeItemEvents{err: tt.pubErr}
+			u := usecases.NewItems(memstore.NewItems(), ev, log.Discard())
+			v, err := u.Create(t.Context(), "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ev.created) != 1 || ev.created[0] != v {
+				t.Errorf("events = %+v, want one for %+v", ev.created, v)
+			}
+		})
+	}
+}

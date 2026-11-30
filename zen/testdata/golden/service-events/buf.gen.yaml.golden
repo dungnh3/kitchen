@@ -15,16 +15,16 @@ managed:
       module: buf.build/googleapis/googleapis
   override:
     - file_option: go_package_prefix
-      value: github.com/acme/billing/gen
+      value: github.com/acme/billing/pb
 plugins:
   - local: [go, tool, protoc-gen-go]
-    out: gen
+    out: pb
     opt: paths=source_relative
   - local: [go, tool, protoc-gen-go-grpc]
-    out: gen
+    out: pb
     opt: paths=source_relative
   - local: [go, tool, protoc-gen-grpc-gateway]
-    out: gen
+    out: pb
     opt: paths=source_relative
   - local: [go, tool, protoc-gen-openapiv2]
-    out: gen/openapi
+    out: pb/openapi

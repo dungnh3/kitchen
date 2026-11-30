@@ -136,7 +136,7 @@ func (p serviceParams) MySQL() bool { return p.DB == dbMySQL }
 // SQL reports whether the service has a SQL database, migrations and sqlc.
 func (p serviceParams) SQL() bool { return p.Postgres() || p.MySQL() }
 
-// DBName, StoreDir and DBHandle name the SQL database, its store package and
+// DBName, StoreDir and DBHandle name the SQL database, its repository package and
 // the Go type of its connection.
 func (p serviceParams) DBName() string {
 	if p.MySQL() {
@@ -147,9 +147,9 @@ func (p serviceParams) DBName() string {
 
 func (p serviceParams) StoreDir() string {
 	if p.MySQL() {
-		return "mysqlstore"
+		return "mysql"
 	}
-	return "pgstore"
+	return "postgres"
 }
 
 func (p serviceParams) DBHandle() string {
@@ -193,6 +193,17 @@ func (p serviceParams) GCP() bool   { return p.PubSub() && p.Broker == brokerGCP
 func (p serviceParams) Kafka() bool { return p.PubSub() && p.Broker == brokerKafka }
 func (p serviceParams) SQS() bool   { return p.PubSub() && p.Broker == brokerSQS }
 
+// ItemEvents reports whether the item use cases publish events through
+// internal/producers (pubsub without the outbox, which writes them in the
+// repository's transaction instead).
+func (p serviceParams) ItemEvents() bool { return p.PubSub() && !p.Outbox() }
+
+// Producers reports whether the service has internal/producers.
+func (p serviceParams) Producers() bool { return p.ItemEvents() || p.Webhooks() }
+
+// Scheduler reports whether the service has internal/scheduler.
+func (p serviceParams) Scheduler() bool { return p.Lease() || p.Jobs() }
+
 // Worker reports whether the service has a "worker" command.
 func (p serviceParams) Worker() bool { return p.PubSub() || p.Lease() || p.Jobs() }
 
@@ -213,7 +224,7 @@ func (p serviceParams) Commands() string {
 func (p serviceParams) Compose() bool { return p.SQL() || p.Redis() || p.PubSub() }
 
 // ProtoPackage is the proto package (without ".v1") and the directory under
-// proto/ and gen/: the name with dashes turned into underscores.
+// proto/ and pb/: the name with dashes turned into underscores.
 func (p serviceParams) ProtoPackage() string { return strings.ReplaceAll(p.Name, "-", "_") }
 
 type serviceTemplateData struct {
@@ -289,7 +300,7 @@ func newService(ctx context.Context, args []string, ask asker, stdout, stderr io
 // output ships pre-generated, so sqlc (which needs cgo) is not run here.
 func generateService(ctx context.Context, dir string, env []string, stdout, stderr io.Writer) error {
 	steps := [][]string{
-		// -e: the packages under gen/ do not exist yet.
+		// -e: the packages under pb/ do not exist yet.
 		{"go", "mod", "tidy", "-e"},
 		{"go", "run", "github.com/bufbuild/buf/cmd/buf@" + serviceVersions.Buf, "generate"},
 		{"go", "mod", "tidy"},
@@ -400,21 +411,23 @@ var fileRules = []struct {
 	paths []string
 	keep  func(serviceParams) bool
 }{
-	{[]string{"migrations/", "sqlc.yaml", "internal/app/migrate.go"}, serviceParams.SQL},
-	{[]string{"internal/store/pgstore/"}, serviceParams.Postgres},
-	{[]string{"internal/store/mysqlstore/"}, serviceParams.MySQL},
-	{[]string{"internal/store/cachestore/"}, serviceParams.Cache},
+	{[]string{"migrations/", "sqlc.yaml", "internal/bootstrap/migrate.go"}, serviceParams.SQL},
+	{[]string{"internal/repository/postgres/"}, serviceParams.Postgres},
+	{[]string{"internal/repository/mysql/"}, serviceParams.MySQL},
+	{[]string{"internal/repository/cached/"}, serviceParams.Cache},
 	{[]string{"migrations/00002_create_outbox.sql"}, serviceParams.Outbox},
-	{[]string{"internal/app/redis.go"}, serviceParams.Redis},
-	{[]string{"internal/events/", "internal/consumer/"}, serviceParams.PubSub},
-	{[]string{"internal/app/broker_gcp.go"}, serviceParams.GCP},
-	{[]string{"internal/app/broker_kafka.go"}, serviceParams.Kafka},
-	{[]string{"internal/app/broker_sqs.go"}, serviceParams.SQS},
-	{[]string{"internal/events/publish.go", "internal/events/publish_test.go"}, func(p serviceParams) bool { return p.PubSub() && !p.Outbox() }},
-	{[]string{"internal/job/"}, serviceParams.Lease},
-	{[]string{"migrations/00003_create_jobs.sql", "internal/app/jobs.go", "internal/task/"}, serviceParams.Jobs},
-	{[]string{"internal/outbound/"}, serviceParams.Webhooks},
-	{[]string{"internal/app/worker.go"}, serviceParams.Worker},
+	{[]string{"internal/bootstrap/redis.go"}, serviceParams.Redis},
+	{[]string{"internal/events/", "internal/subscribers/"}, serviceParams.PubSub},
+	{[]string{"internal/bootstrap/broker_gcp.go"}, serviceParams.GCP},
+	{[]string{"internal/bootstrap/broker_kafka.go"}, serviceParams.Kafka},
+	{[]string{"internal/bootstrap/broker_sqs.go"}, serviceParams.SQS},
+	{[]string{"internal/producers/items.go", "internal/producers/items_test.go"}, serviceParams.ItemEvents},
+	{[]string{"internal/producers/webhook.go", "internal/producers/webhook_test.go"}, serviceParams.Webhooks},
+	{[]string{"internal/producers/"}, serviceParams.Producers},
+	{[]string{"internal/scheduler/jobs.go", "internal/scheduler/jobs_test.go", "internal/scheduler/heartbeat_job.go"}, serviceParams.Lease},
+	{[]string{"migrations/00003_create_jobs.sql", "internal/bootstrap/jobs.go", "internal/scheduler/tasks.go", "internal/scheduler/tasks_test.go", "internal/scheduler/heartbeat_task.go"}, serviceParams.Jobs},
+	{[]string{"internal/scheduler/"}, serviceParams.Scheduler},
+	{[]string{"internal/bootstrap/worker.go"}, serviceParams.Worker},
 	{[]string{"compose.yaml"}, serviceParams.Compose},
 }
 
@@ -457,8 +470,8 @@ func renderService(p serviceParams) (scaffold.Files, error) {
 			rel = path.Join("proto", p.ProtoPackage(), rest)
 		}
 		// One broker file is kept; it is always broker.go.
-		if strings.HasPrefix(rel, "internal/app/broker_") {
-			rel = "internal/app/broker.go"
+		if strings.HasPrefix(rel, "internal/bootstrap/broker_") {
+			rel = "internal/bootstrap/broker.go"
 		}
 		out[rel] = b
 	}
@@ -467,12 +480,15 @@ func renderService(p serviceParams) (scaffold.Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	dom, err := renderDomain(p, item, "00001", p.Outbox())
+	dom, ports, err := renderDomain(p, item, "00001", true)
 	if err != nil {
 		return nil, err
 	}
 	for rel, b := range dom {
 		out[rel] = b
+	}
+	if out["internal/usecases/ports.go"], err = insertBefore(out["internal/usecases/ports.go"], "zen:ports", ports); err != nil {
+		return nil, err
 	}
 	if err := addManaged(out, p); err != nil {
 		return nil, err

@@ -1,0 +1,54 @@
+package producers
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/dungnh3/kitchen/pubsub"
+	"github.com/dungnh3/kitchen/pubsub/memory"
+
+	"{% .Module %}/internal/domain"
+	"{% .Module %}/internal/events"
+)
+
+func TestItemCreated(t *testing.T) {
+	broker := memory.New()
+	defer func() { _ = broker.Close(context.Background()) }()
+	sub, err := broker.Subscribe("items", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := domain.Item{ID: "1", Title: "first", CreateTime: time.Now().UTC()}
+	if err := NewItemEvents(broker, "items").ItemCreated(t.Context(), it); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var m *pubsub.Message
+	err = sub.Receive(ctx, func(_ context.Context, d pubsub.Delivery) {
+		d.Ack()
+		m = d.Message()
+		cancel()
+	})
+	if err != nil || m == nil {
+		t.Fatalf("Receive: %v, message %v", err, m)
+	}
+	var ev events.ItemCreated
+	if err := json.Unmarshal(m.Data, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if m.Key != it.ID || ev.ID != it.ID || ev.Title != "first" {
+		t.Errorf("event = %+v, key %q; want item %+v", ev, m.Key, it)
+	}
+}
+
+func TestItemCreatedReportsPublishErrors(t *testing.T) {
+	broker := memory.New()
+	_ = broker.Close(context.Background()) // every publish fails
+	err := NewItemEvents(broker, "items").ItemCreated(t.Context(), domain.Item{ID: "1"})
+	if err == nil {
+		t.Fatal("ItemCreated on a closed broker: want an error")
+	}
+}

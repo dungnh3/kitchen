@@ -3,11 +3,11 @@ version: "2"
 sql:
   - engine: postgresql
     schema: migrations
-    queries: internal/store/pgstore/queries
+    queries: internal/repository/postgres/queries
     gen:
       go:
         package: sqlcdb
-        out: internal/store/pgstore/sqlcdb
+        out: internal/repository/postgres/sqlcdb
         sql_package: pgx/v5
         overrides:
           - db_type: uuid

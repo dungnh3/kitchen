@@ -263,13 +263,13 @@ and returns. `Close(ctx)` cancels a running client and waits for `Run`. No gorou
 - `zen new service -with jobs` (needs `-db postgres` or `-db mysql`):
   - migration `NNNNN_create_jobs.sql` with the driver's `Schema()` SQL for
     the chosen dialect;
-  - `internal/task/` with the registry, a sample periodic task and the
+  - `internal/scheduler/` (formerly `internal/task/`, §3g of codegen-mcp.md) with the registry, a sample periodic task and the
     marker `// zen:tasks`;
   - the API gets an insert-only client in its deps (`deps.jobs`); the worker
-    runs a client with the registry and the periodic tasks (`internal/app/jobs.go`),
+    runs a client with the registry and the periodic tasks (`internal/bootstrap/jobs.go`),
     with `JOBS_WORKERS` (default 10) workers on the `default` queue.
 - `zen add task <name> [-queue q] [-every d]`: writes
-  `internal/task/<name>.go` (typed args and worker) and its test, and
+  `internal/scheduler/<name>_task.go` (typed args `<Name>Task` and worker) and its test, and
   registers it at `// zen:tasks`; with `-every` it also adds the periodic
   entry.
 - `-with lease` and `zen add job` stay as they are (Redis leader jobs for

@@ -4,11 +4,11 @@ sql:
 {%- if .Postgres %}
   - engine: postgresql
     schema: migrations
-    queries: internal/store/pgstore/queries
+    queries: internal/repository/postgres/queries
     gen:
       go:
         package: sqlcdb
-        out: internal/store/pgstore/sqlcdb
+        out: internal/repository/postgres/sqlcdb
         sql_package: pgx/v5
         overrides:
           - db_type: uuid
@@ -18,9 +18,9 @@ sql:
 {%- else %}
   - engine: mysql
     schema: migrations
-    queries: internal/store/mysqlstore/queries
+    queries: internal/repository/mysql/queries
     gen:
       go:
         package: sqlcdb
-        out: internal/store/mysqlstore/sqlcdb
+        out: internal/repository/mysql/sqlcdb
 {%- end %}

@@ -16,6 +16,7 @@ type entity struct {
 	Lower       string // lowerCamel singular: orderItem
 	Camels      string // lowerCamel plural, the REST collection: orderItems
 	Snake       string // snake singular: order_item (files, proto fields)
+	Pkg         string // package name: orderitem
 	Snakes      string // snake plural: order_items (table)
 	Words       string // order item
 	WordsPlural string // order items
@@ -59,7 +60,7 @@ func newName(name string) (entity, error) {
 func singular(name string) entity {
 	words := strings.Split(name, "-")
 	e := entity{
-		Kebab: name, Name: pascal(words), Snake: strings.Join(words, "_"),
+		Kebab: name, Name: pascal(words), Snake: strings.Join(words, "_"), Pkg: strings.Join(words, ""),
 		Words: strings.Join(words, " "), Article: "a",
 	}
 	e.Lower = strings.ToLower(e.Name[:1]) + e.Name[1:]
@@ -97,19 +98,29 @@ type domainData struct {
 	Postgres     bool
 	MySQL        bool
 	// Outbox writes an <Entity>Created event in the transaction of a
-	// create; only the example domain of a new service has events.
+	// create; Events publishes it from the use case after the create. Only
+	// the example domain of a new service has events.
 	Outbox bool
+	Events bool
 	E      entity
 }
 
+// portsPart is the rendered file that holds the domain's repository
+// interface; it is inserted into internal/usecases/ports.go above
+// "zen:ports" instead of being written.
+const portsPart = "internal/usecases/ports.go.part"
+
 // renderDomain renders templates/domain for e. migration is the version
-// prefix of its migration file, for example 00001.
-func renderDomain(p serviceParams, e entity, migration string, outbox bool) (scaffold.Files, error) {
+// prefix of its migration file, for example 00001. example marks the
+// example domain of a new service, the only one with events. The
+// repository interface comes back separately, to insert into ports.go.
+func renderDomain(p serviceParams, e entity, migration string, example bool) (scaffold.Files, string, error) {
 	files, err := scaffold.Render(templatesFS, "templates/domain", domainData{
-		Module: p.Module, ProtoPackage: p.ProtoPackage(), Postgres: p.Postgres(), MySQL: p.MySQL(), Outbox: outbox, E: e,
+		Module: p.Module, ProtoPackage: p.ProtoPackage(), Postgres: p.Postgres(), MySQL: p.MySQL(),
+		Outbox: example && p.Outbox(), Events: example && p.PubSub() && !p.Outbox(), E: e,
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	r := strings.NewReplacer(
 		protoPkgDir, p.ProtoPackage(),
@@ -120,11 +131,13 @@ func renderDomain(p serviceParams, e entity, migration string, outbox bool) (sca
 	out := scaffold.Files{}
 	for rel, b := range files {
 		if !p.SQL() && strings.HasPrefix(rel, "migrations/") ||
-			!p.Postgres() && strings.HasPrefix(rel, "internal/store/pgstore/") ||
-			!p.MySQL() && strings.HasPrefix(rel, "internal/store/mysqlstore/") {
+			!p.Postgres() && strings.HasPrefix(rel, "internal/repository/postgres/") ||
+			!p.MySQL() && strings.HasPrefix(rel, "internal/repository/mysql/") {
 			continue
 		}
 		out[r.Replace(rel)] = b
 	}
-	return out, nil
+	part := string(out[portsPart])
+	delete(out, portsPart)
+	return out, part, nil
 }

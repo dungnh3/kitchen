@@ -97,7 +97,7 @@ func TestTemplatesHaveNoGoFiles(t *testing.T) {
 func TestServiceTreeByDB(t *testing.T) {
 	pgFiles := renderSvc(t, serviceGoldenCases["service-postgres"])
 	noDB := renderSvc(t, serviceGoldenCases["service-nodb"])
-	for _, f := range []string{"migrations/00001_create_items.sql", "sqlc.yaml", "internal/store/pgstore/pgstore.go", "internal/app/migrate.go"} {
+	for _, f := range []string{"migrations/00001_create_items.sql", "sqlc.yaml", "internal/repository/postgres/postgres.go", "internal/bootstrap/migrate.go"} {
 		if _, ok := pgFiles[f]; !ok {
 			t.Errorf("postgres: %s not generated", f)
 		}
@@ -184,7 +184,7 @@ func TestGeneratedServiceBuilds(t *testing.T) {
 					t.Fatalf("generate domains: %v\n%s", err, out.String())
 				}
 			}
-			for _, rel := range []string{"gen/" + p.ProtoPackage() + "/v1/item_service.pb.go", "gen/" + p.ProtoPackage() + "/v1/item_service.pb.gw.go", "go.sum"} {
+			for _, rel := range []string{"pb/" + p.ProtoPackage() + "/v1/item_service.pb.go", "pb/" + p.ProtoPackage() + "/v1/item_service.pb.gw.go", "go.sum"} {
 				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
 					t.Fatalf("not generated: %v", err)
 				}
@@ -335,8 +335,8 @@ func TestServiceFeatureMatrix(t *testing.T) {
 						t.Errorf("%s %v %s: %s should not be generated", db, with, broker, rel)
 					}
 				}
-				_, hasWorker := files["internal/app/worker.go"]
-				_, hasBroker := files["internal/app/broker.go"]
+				_, hasWorker := files["internal/bootstrap/worker.go"]
+				_, hasBroker := files["internal/bootstrap/broker.go"]
 				if hasWorker != p.Worker() || hasBroker != p.PubSub() {
 					t.Errorf("%s %v %s: worker.go %v, broker.go %v", db, with, broker, hasWorker, hasBroker)
 				}

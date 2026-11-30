@@ -184,16 +184,17 @@ Generated tree (`-db postgres`; `-db none` drops the starred files and uses
 go.mod                         tool: protoc-gen-go, -go-grpc, -grpc-gateway, -openapiv2
 buf.yaml buf.lock buf.gen.yaml buf v2; deps protovalidate + googleapis (locked); local plugins via "go tool"
 proto/<name_snake>/v1/item_service.proto   AIP CRUD example (Get/List/Create/Delete), protovalidate rules
-gen/                           generated pb, grpc, gateway, openapiv2 (committed)
+pb/                            generated protobuf, grpc, gateway, openapiv2 (committed)
 cmd/server/main.go             log.Setup (kitchen/log), config, serve | migrate up|down|status*
-internal/config/               caarlos0/env v11; Load + ValidateServer (auth fail-closed)
-internal/app/app.go            otelx/sdk (OTLP when an endpoint is set), pgx*, migrate on start*, i18n + errs.Handler, ratelimit,
-                               auth (JWKS), admin port (pprof, Prometheus /metrics), server.Run
-internal/app/migrate.go*       goose via kitchen migrate, advisory lock, status table
-internal/app/app_test.go       whole service on random ports (+ testcontainers postgres*): REST CRUD,
-                               validation 400, NOT_FOUND envelope, 401 without/with a bad token
-internal/service/              ItemService over store.Store; opaque page tokens; unit tests
-internal/store/                Store interface; memstore; pgstore* + queries.sql* + sqlcdb* (sqlc)
+config/                        caarlos0/env v11; Load + ValidateServer (auth fail-closed)
+internal/bootstrap/            composition root: otelx/sdk (OTLP when an endpoint is set), pgx*, migrate on start*,
+                               i18n + errs.Handler, ratelimit, auth (JWKS), admin port (pprof, Prometheus /metrics),
+                               server.Run; migrate.go* (goose via kitchen migrate, advisory lock);
+                               bootstrap_test.go: whole service on random ports (+ testcontainers postgres*)
+internal/domain/               types and rules, no tags (item.go)
+internal/usecases/             usecases.Items (Get/List/Create/Delete) + unit tests; ports.go: ItemsRepository
+internal/services/             ItemService: proto <-> domain, opaque page tokens; unit tests
+internal/repository/           memstore; postgres* + queries/*.sql* + sqlcdb* (sqlc)
 migrations/*                   goose SQL, embedded
 sqlc.yaml*                     pgx/v5, uuid -> string, timestamptz -> time.Time
 Dockerfile Makefile .golangci.yml .github/workflows/ci.yml .github/pull_request_template.md
@@ -213,7 +214,7 @@ README.md .gitignore .dockerignore
 | S9 | AIP CRUD example + openapiv2 | greeting; openapiv3 (alpha upstream) | Shows sqlc, errs mapping, validation and pagination |
 | S10 | CI like `new mcp` plus a generated-code drift check (`make generate` + `git diff`), `buf lint`, `buf breaking` against the PR base | test + lint only | Catches stale code and breaking API changes |
 | S11 | Dropped: scheduler, mockery, App Check / guest / mock-user / blacklist middleware, redocly HTML | keep the scheduler | See the migration guide |
-| S12 | `main` calls `log.Setup` (stdout) first; every package logs through `kitchen/log` (`log.OrDefault`, `log.Discard` in tests). The template's `.golangci.yml` mirrors kitchen's D5/D7 rules (depguard + forbidigo + sloglint); the only exclusion is the grpc-gateway `runtime` type in `internal/service`, which `server.GatewayRegistrar` takes. Telemetry is exported over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, like the MCP template | own slog handler; OTel always on | One logger and one package per concern (owner, 2026-11-22) |
+| S12 | `main` calls `log.Setup` (stdout) first; every package logs through `kitchen/log` (`log.OrDefault`, `log.Discard` in tests). The template's `.golangci.yml` mirrors kitchen's D5/D7 rules (depguard + forbidigo + sloglint); the only exclusion is the grpc-gateway `runtime` type in `internal/services`, which `server.GatewayRegistrar` takes. Telemetry is exported over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, like the MCP template | own slog handler; OTel always on | One logger and one package per concern (owner, 2026-11-22) |
 
 Defaults chosen without a popup: `ratelimit.DefaultLimits()` per instance
 with the health service skipped; `IgnoreRemoteSampled` in telemetry (public
@@ -252,7 +253,7 @@ Defaults chosen without a popup: broker default `gcp`; Redis and Kafka use
 TLS unless `REDIS_TLS` / `PUBSUB_TLS` is `false` (local only); without
 `outbox` an event is published after the item is stored and a failed
 publish is logged (the README says to use the outbox for guaranteed
-delivery); the broker client is created only in `internal/app/broker.go`,
+delivery); the broker client is created only in `internal/bootstrap/broker.go`,
 the one file where the template's lint config allows the broker SDK;
 Pub/Sub sources take the subscription's ordering and dead-letter settings
 from configuration; Kafka sends poison messages to a dead-letter topic
@@ -283,13 +284,13 @@ lists the files, marking the managed ones.
 
 | # | Decision (owner) | Alternatives | Why |
 |---|---|---|---|
-| A1 | A new domain's proto file goes in the service's proto package (`proto/<pkg>/v1/<domain>_service.proto`) | a sub-package `<pkg>.<domain>.v1`; `proto/<domain>/v1` | No global name clash between services (Go protobuf panics when two packages with the same full name are linked), one `gen/` package |
-| A2 | One file per domain in the existing packages (`service`, `store`, `memstore`, `pgstore`, `queries/`) | a package per domain | Few packages; the example `item` domain uses the same layout |
+| A1 | A new domain's proto file goes in the service's proto package (`proto/<pkg>/v1/<domain>_service.proto`) | a sub-package `<pkg>.<domain>.v1`; `proto/<domain>/v1` | No global name clash between services (Go protobuf panics when two packages with the same full name are linked), one `pb/` package |
+| A2 | One file per domain in the existing packages (`services`, `domain`, `usecases`, `memstore`, `postgres`, `queries/`; see §3g) | a package per domain | Few packages; the example `item` domain uses the same layout |
 | A3 | A domain is a full CRUD vertical, rendered from the same `templates/domain` as `item` | an empty skeleton | It runs at once and is covered by the build tests |
 
 Mechanics: `zen add domain|consumer|job` reads `.zen.yaml`, renders
 `templates/domain` or `templates/add/<kind>`, and inserts lines before
-marker comments (`// zen:stores`, `zen:services`, `zen:consumers`,
+marker comments (`// zen:ports`, `zen:stores`, `zen:services`, `zen:consumers`,
 `zen:subscriptions`, `zen:subscriptions-validate`,
 `zen:subscriptions-test`, `zen:subscriptions-env`, `zen:jobs`,
 `# zen:local-env`, `<!-- zen:subscriptions -->`), indented like the
@@ -302,9 +303,10 @@ with `Validate`) and its local topic, subscription or queue in the
 Makefile. `item` keeps its flat `PUBSUB_ITEMS_*` settings with defaults.
 
 `zen add client <name>` (design: [grpcx.md §6](grpcx.md#6-zen-add-client-name))
-opens a `grpcx.Conn` in `internal/app/client_<name>.go` with the markers
-`zen:clients`, `zen:clients-validate`, `zen:clients-env`,
-`zen:clients-validate-test`, `zen:clients-test`, `zen:client-imports`,
+writes `internal/external/<name>/conn.go`, whose `Open` makes the
+`grpcx.Conn`, with the markers `zen:clients`, `zen:clients-validate`,
+`zen:clients-env`, `zen:clients-validate-test`, `zen:clients-test`,
+`zen:client-imports`, `zen:client-packages`,
 `zen:client-fields`, `zen:client-open` and `<!-- zen:clients -->`. An
 insertion that several clients share (the `grpcx` import) is made once.
 
@@ -315,7 +317,7 @@ this phase; `-with sse` and an HTTP client feature wait.
 
 - `-db mysql`: `mysqlx.Open` (TLS required unless the DSN sets `tls`,
   parseTime, UTC), sqlc engine `mysql` on database/sql, goose through
-  `migrate.NewMySQL` (lock table), `internal/store/mysqlstore`, MySQL 8.4 in
+  `migrate.NewMySQL` (lock table), `internal/repository/mysql`, MySQL 8.4 in
   compose and testcontainers. MySQL has no `RETURNING`, so the store sets
   the UUID and the creation time (truncated to the microseconds that
   `DATETIME(6)` keeps); ids are `CHAR(36)` in `ascii_bin` so key order
@@ -327,10 +329,39 @@ this phase; `-with sse` and an HTTP client feature wait.
   answers are shared under `<name>:introspection:` with a required
   `AUTH_INTROSPECTION_CACHE_KEY` of at least 32 bytes. JWTs are rejected in
   this mode.
-- `-with cache` (adds `redis`): `cachestore.Items` wraps the item store
-  after the event wrapper; Redis only (no in-process tier, so a delete is
+- `-with cache` (adds `redis`): `cached.Items` wraps the item repository
+  (§3g); Redis only (no in-process tier, so a delete is
   seen by every instance at its next read), `CACHE_TTL` default 5m, keys
   `<name>:item:v1:`; a failed cache delete is logged, not returned.
+
+## 3g. Service layout (owner, popups 2026-11-30)
+
+The owner chose the folder names of a generated service from their own
+habits, keeping ports and adapters. It replaces the earlier `app`,
+`internal/config`, `service`, `store/{memstore,pgstore,mysqlstore,cachestore}`,
+`consumer`, `events` decorator, `job`, `task`, `outbound`, `inbound`,
+`app/client_<name>.go` and `gen/`.
+
+| # | Decision (owner) | Alternatives | Why |
+|---|---|---|---|
+| L1 | `internal/bootstrap` is the composition root | `app`, `must`, `server` | Names the job; `must` suggests panics, `server` clashes with kitchen `server` |
+| L2 | `config/` at the root | `internal/config` | The owner's habit; importable by other modules, so the struct is API |
+| L3 | `internal/domain` (types and rules, no tags) and `internal/usecases` (one type per domain), both flat | a package per feature; `domain/<feature>` | Simple to start; one file per domain keeps a later split cheap |
+| L4 | The repository and event interfaces live in `internal/usecases/ports.go` | `domain/`; `repository/` root | Interfaces on the consumer side; `domain` stays pure |
+| L5 | `internal/services` for the gRPC/REST handlers and the received webhooks (`webhook_<name>.go`) | `transport/grpc`, `handler` | The owner's habit |
+| L6 | `internal/repository/{memstore,postgres,mysql,cached}` | `store/pgstore` | The owner's habit; `postgres` and `mysql` clash with driver package names, so alias them when needed |
+| L7 | `internal/external/<svc>` for clients of other services; `zen add client` writes `Open` there | `clients/`, `gateway/`; the opener in bootstrap | The client's typed wrapper goes next to its connection |
+| L8 | `internal/subscribers`, `internal/producers` (event publisher and sent webhooks), `internal/scheduler` (jobs and tasks in one package, `<Name>Job` / `<Name>Task`) | `consumer`, `events`, `jobs`, `workers`; two scheduler sub-packages | The owner's habit; suffixes avoid clashes in the flat package |
+| L9 | `internal/events` keeps the wire payloads (JSON tags) shared by producers, subscribers and the outbox | in `producers`; in `domain` | No adapter depends on another and `domain` keeps no tags |
+| L10 | `proto/` + `pb/` | `gen/`, `api/` | The owner's habit |
+
+The use cases publish `ItemCreated` through the `ItemEvents` port
+(`producers.ItemEvents`) after the create; with `-with outbox` the
+repository writes it in the create's transaction instead. The generated
+`.golangci.yml` enforces the direction with depguard rules `domain`,
+`usecases`, `handlers` and `adapters` (tests excluded). `zen add domain`
+inserts the repository interface above `// zen:ports` and wires
+`services.New<Name>Service(usecases.New<Names>(repo))`.
 
 ## 3f. Name and location (owner, popups 2026-11-26)
 

@@ -1,0 +1,57 @@
+package usecases
+
+import (
+	"context"
+
+	"github.com/dungnh3/kitchen/log"
+
+	"github.com/acme/notify/internal/domain"
+)
+
+// Items runs the use cases of items. Put the business rules here,
+// not in the handlers or the repository.
+type Items struct {
+	repo   ItemsRepository
+	events ItemEvents
+	logger *log.Logger
+}
+
+// NewItems returns the use cases of items kept in repo. events may be nil
+// to publish nothing; logger nil means log.Default().
+func NewItems(repo ItemsRepository, events ItemEvents, logger *log.Logger) *Items {
+	return &Items{repo: repo, events: events, logger: log.OrDefault(logger)}
+}
+
+// Get returns the item with id, or errs.ErrNotFound.
+func (u *Items) Get(ctx context.Context, id string) (domain.Item, error) {
+	return u.repo.GetItem(ctx, id)
+}
+
+// List returns at most limit items after the id after, ordered by id.
+func (u *Items) List(ctx context.Context, after string, limit int32) ([]domain.Item, error) {
+	return u.repo.ListItems(ctx, after, limit)
+}
+
+// Create stores a new item.
+func (u *Items) Create(ctx context.Context, title string) (domain.Item, error) {
+	v, err := u.repo.CreateItem(ctx, title)
+	if err != nil {
+		return domain.Item{}, err
+	}
+	// The event is published after the item is stored, outside any
+	// transaction: if publishing fails, the item exists and the event is only
+	// logged. When every event must be delivered, use the transactional
+	// outbox (zen new service -with outbox).
+	if u.events != nil {
+		if err := u.events.ItemCreated(ctx, v); err != nil {
+			u.logger.WarnContext(ctx, "ItemCreated event not published",
+				log.String("item_id", v.ID), log.Err(err))
+		}
+	}
+	return v, nil
+}
+
+// Delete removes the item with id, or returns errs.ErrNotFound.
+func (u *Items) Delete(ctx context.Context, id string) error {
+	return u.repo.DeleteItem(ctx, id)
+}

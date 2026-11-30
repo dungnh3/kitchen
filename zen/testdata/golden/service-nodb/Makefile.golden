@@ -13,7 +13,7 @@ LOCAL_ENV := AUTH_DISABLED=true LOG_FORMAT=text
 
 .PHONY: generate build test lint check breaking run tidy docker
 
-# Regenerate gen/ from proto/.
+# Regenerate pb/ from proto/.
 # The generated code is committed; CI fails if it is stale.
 generate:
 	$(BUF) generate

@@ -319,26 +319,26 @@ func TestAddInteractive(t *testing.T) {
 		{
 			name: "kind and name", svc: "service-events", args: nil,
 			answers:   map[string]any{"kind": "job", "name": "cleanup", "every": "5m"},
-			wantAsked: []string{"kind", "name", "every"}, wantFile: "internal/job/cleanup.go",
+			wantAsked: []string{"kind", "name", "every"}, wantFile: "internal/scheduler/cleanup_job.go",
 		},
 		{
 			name: "name only", svc: "service-jobs", args: []string{"task"},
 			answers:   map[string]any{"name": "send-email", "every": nil},
-			wantAsked: []string{"name", "every"}, wantFile: "internal/task/send_email.go",
+			wantAsked: []string{"name", "every"}, wantFile: "internal/scheduler/send_email_task.go",
 		},
 		{
 			name: "flag skips its question", svc: "service-jobs", args: []string{"task", "-every", "1m"},
 			answers:   map[string]any{"name": "send-email"},
-			wantAsked: []string{"name"}, wantFile: "internal/task/send_email.go",
+			wantAsked: []string{"name"}, wantFile: "internal/scheduler/send_email_task.go",
 		},
 		{
 			name: "domain plural", svc: "service-postgres", args: []string{"domain", "-no-generate"},
 			answers:   map[string]any{"name": "person", "plural": "people"},
-			wantAsked: []string{"name", "plural"}, wantFile: "internal/store/pgstore/person.go",
+			wantAsked: []string{"name", "plural"}, wantFile: "internal/repository/postgres/person.go",
 		},
 		{
 			name: "name given asks nothing", svc: "service-events", args: []string{"job", "cleanup"},
-			answers: map[string]any{}, wantFile: "internal/job/cleanup.go",
+			answers: map[string]any{}, wantFile: "internal/scheduler/cleanup_job.go",
 		},
 		{
 			name: "kinds follow the service", svc: "service-postgres", args: nil,

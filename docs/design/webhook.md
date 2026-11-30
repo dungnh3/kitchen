@@ -84,17 +84,17 @@ and useful to any kind with its own schedule.
 
 ## 4. zen
 
-- `zen add webhook <name>` writes `internal/inbound/<name>.go` (a
+- `zen add webhook <name>` writes `internal/services/webhook_<name>.go` (a
   `server.Service` whose only route is `POST /webhooks/<name>` behind
   `webhook.NewMiddleware`) and its test; the first one also writes
-  `internal/inbound/inbound.go`. It adds `<NAME>_WEBHOOK_SECRET` (required,
+  `internal/services/webhook.go` (layout: codegen-mcp.md §3g). It adds `<NAME>_WEBHOOK_SECRET` (required,
   parsed at start-up) to config, `docs/ENV.md` and the Makefile's local
-  settings, and the route to `webhookRoutes` in `app.go`, which the
+  settings, and the route to `webhookRoutes` in `bootstrap.go`, which the
   authenticator treats as public; rate limits still apply. With `-with
   redis` the receiver deduplicates through Redis.
 - `zen new service -with webhooks` (needs `-with jobs`) writes
-  `internal/outbound`: `Deliveries` builds one job per endpoint with one
-  message id and a `{type, timestamp, data}` payload, `Endpoints` is the
+  `internal/producers/webhook.go`: `WebhookDeliveries` builds one job per endpoint with one
+  message id and a `{type, timestamp, data}` payload, `WebhookEndpoints` is the
   lookup to implement, and the jobs runner registers the worker on its own
   `webhooks` queue (`WEBHOOK_DELIVERY_WORKERS`, `_TIMEOUT`, `_ALLOW_HTTP`,
   the last refused in production).

@@ -1,0 +1,48 @@
+package usecases_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/acme/shop/internal/repository/memstore"
+	"github.com/acme/shop/internal/usecases"
+	"github.com/dungnh3/kitchen/errs"
+)
+
+// The use cases run on the in-memory repository: no database, no network.
+
+func TestOrderItems(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(context.Context, *usecases.OrderItems) error
+		want error
+	}{
+		{"create then get", func(ctx context.Context, u *usecases.OrderItems) error {
+			v, err := u.Create(ctx, "first")
+			if err != nil {
+				return err
+			}
+			got, err := u.Get(ctx, v.ID)
+			if err == nil && got != v {
+				t.Errorf("Get = %+v, want %+v", got, v)
+			}
+			return err
+		}, nil},
+		{"get missing", func(ctx context.Context, u *usecases.OrderItems) error {
+			_, err := u.Get(ctx, "missing")
+			return err
+		}, errs.ErrNotFound},
+		{"delete missing", func(ctx context.Context, u *usecases.OrderItems) error {
+			return u.Delete(ctx, "missing")
+		}, errs.ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := usecases.NewOrderItems(memstore.NewOrderItems())
+			if err := tt.run(t.Context(), u); !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,16 @@
+package scheduler
+
+import (
+	"testing"
+	"testing/synctest"
+
+	"github.com/dungnh3/kitchen/jobs"
+)
+
+func TestRefreshStatsTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if row := runUntilIdle(t, RefreshStatsTask{}); row.State != jobs.StateCompleted {
+			t.Fatalf("refresh stats job = %+v", row)
+		}
+	})
+}

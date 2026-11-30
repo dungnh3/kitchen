@@ -127,11 +127,11 @@ func TestAddMissingMarkerWritesNothing(t *testing.T) {
 	if !strings.Contains(out.String(), "add the change by hand") {
 		t.Errorf("output %q does not explain the missing marker", out.String())
 	}
-	if _, err := os.Stat(filepath.Join(dir, "internal", "consumer", "payments.go")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "internal", "subscribers", "payments.go")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("consumer file written: %v", err)
 	}
-	cfg, err := os.ReadFile(filepath.Join(dir, "internal", "config", "config.go")) //nolint:gosec // file in the test project
-	if err != nil || !bytes.Equal(cfg, files["internal/config/config.go"]) {
+	cfg, err := os.ReadFile(filepath.Join(dir, "config", "config.go")) //nolint:gosec // file in the test project
+	if err != nil || !bytes.Equal(cfg, files["config/config.go"]) {
 		t.Errorf("config.go changed (err %v)", err)
 	}
 }
@@ -141,10 +141,10 @@ func TestNewEntity(t *testing.T) {
 		name, plural string
 		want         entity
 	}{
-		{"item", "", entity{Kebab: "item", Name: "Item", Names: "Items", Lower: "item", Camels: "items", Snake: "item", Snakes: "items", Words: "item", WordsPlural: "items", Article: "an"}},
-		{"order-item", "", entity{Kebab: "order-item", Name: "OrderItem", Names: "OrderItems", Lower: "orderItem", Camels: "orderItems", Snake: "order_item", Snakes: "order_items", Words: "order item", WordsPlural: "order items", Article: "an"}},
-		{"category", "", entity{Kebab: "category", Name: "Category", Names: "Categories", Lower: "category", Camels: "categories", Snake: "category", Snakes: "categories", Words: "category", WordsPlural: "categories", Article: "a"}},
-		{"person", "people", entity{Kebab: "person", Name: "Person", Names: "People", Lower: "person", Camels: "people", Snake: "person", Snakes: "people", Words: "person", WordsPlural: "people", Article: "a"}},
+		{"item", "", entity{Kebab: "item", Name: "Item", Names: "Items", Lower: "item", Camels: "items", Snake: "item", Pkg: "item", Snakes: "items", Words: "item", WordsPlural: "items", Article: "an"}},
+		{"order-item", "", entity{Kebab: "order-item", Name: "OrderItem", Names: "OrderItems", Lower: "orderItem", Camels: "orderItems", Snake: "order_item", Pkg: "orderitem", Snakes: "order_items", Words: "order item", WordsPlural: "order items", Article: "an"}},
+		{"category", "", entity{Kebab: "category", Name: "Category", Names: "Categories", Lower: "category", Camels: "categories", Snake: "category", Pkg: "category", Snakes: "categories", Words: "category", WordsPlural: "categories", Article: "a"}},
+		{"person", "people", entity{Kebab: "person", Name: "Person", Names: "People", Lower: "person", Camels: "people", Snake: "person", Pkg: "person", Snakes: "people", Words: "person", WordsPlural: "people", Article: "a"}},
 	}
 	for _, tt := range tests {
 		got, err := newEntity(tt.name, tt.plural)
@@ -213,7 +213,7 @@ func TestAddClientTwice(t *testing.T) {
 			t.Fatalf("add client %s: exit %d, want %d; output %q lacks %q", tt.name, code, tt.code, out.String(), tt.want)
 		}
 	}
-	deps, err := os.ReadFile(filepath.Join(dir, "internal", "app", "deps.go")) //nolint:gosec // file in the test project
+	deps, err := os.ReadFile(filepath.Join(dir, "internal", "bootstrap", "deps.go")) //nolint:gosec // file in the test project
 	if err != nil {
 		t.Fatal(err)
 	}

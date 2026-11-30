@@ -22,7 +22,7 @@ LOCAL_QUEUES := catalog-items
 
 .PHONY: generate build test lint check breaking run tidy docker run-worker up down migrate-up migrate-down migrate-status
 
-# Regenerate gen/ from proto/ and internal/store/pgstore/sqlcdb from the SQL.
+# Regenerate pb/ from proto/ and internal/repository/postgres/sqlcdb from the SQL.
 # The generated code is committed; CI fails if it is stale.
 generate:
 	$(BUF) generate

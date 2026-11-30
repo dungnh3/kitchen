@@ -121,7 +121,7 @@ service, lower-case words with dashes (`billing`, `user-profile`). It:
 - adds `config.Client` fields (`<NAME>_ADDR` required, `<NAME>_TIMEOUT`
   default 10s, `<NAME>_INSECURE` default false, `<NAME>_CA_FILE` optional)
   under `Config.Clients`, with validation;
-- writes `internal/app/client_<name>.go` that opens the `*grpcx.Conn`
+- writes `internal/external/<name>/conn.go` whose `Open` opens the `*grpcx.Conn` (layout: codegen-mcp.md §3g)
   (logger, telemetry providers, timeout, TLS with the optional CA file, the
   circuit breaker on);
 - opens it in `openDeps` and closes it with the other deps; readiness is not

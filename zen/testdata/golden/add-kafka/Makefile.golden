@@ -18,7 +18,7 @@ LOCAL_TOPICS += order-events order-events.dlq
 
 .PHONY: generate build test lint check breaking run tidy docker run-worker up down
 
-# Regenerate gen/ from proto/.
+# Regenerate pb/ from proto/.
 # The generated code is committed; CI fails if it is stale.
 generate:
 	$(BUF) generate

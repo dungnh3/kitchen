@@ -8,7 +8,7 @@
 //	server migrate down      roll back the last migration
 //	server migrate status    print the state of each migration
 //
-// The configuration comes from environment variables; see internal/config.
+// The configuration comes from environment variables; see config.
 package main
 
 import (
@@ -21,8 +21,8 @@ import (
 
 	"github.com/dungnh3/kitchen/log"
 
-	"github.com/acme/mailer/internal/app"
-	"github.com/acme/mailer/internal/config"
+	"github.com/acme/mailer/config"
+	"github.com/acme/mailer/internal/bootstrap"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -58,11 +58,11 @@ func run(args []string) error {
 	}
 	switch {
 	case len(args) == 0 || len(args) == 1 && args[0] == "serve":
-		return app.Run(ctx, cfg, logger, version)
+		return bootstrap.Run(ctx, cfg, logger, version)
 	case len(args) == 1 && args[0] == "worker":
-		return app.RunWorker(ctx, cfg, logger, version)
+		return bootstrap.RunWorker(ctx, cfg, logger, version)
 	case len(args) == 2 && args[0] == "migrate":
-		return app.Migrate(ctx, cfg, logger, args[1], os.Stdout)
+		return bootstrap.Migrate(ctx, cfg, logger, args[1], os.Stdout)
 	default:
 		return errors.New("usage: server [serve | worker | migrate up|down|status]")
 	}

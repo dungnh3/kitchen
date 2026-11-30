@@ -1,0 +1,94 @@
+package usecases_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/dungnh3/kitchen/errs"
+{%- if .Events %}
+	"github.com/dungnh3/kitchen/log"
+{%- end %}
+
+{%- if .Events %}
+	"{% .Module %}/internal/domain"
+{%- end %}
+	"{% .Module %}/internal/repository/memstore"
+	"{% .Module %}/internal/usecases"
+)
+
+// The use cases run on the in-memory repository: no database, no network.
+{%- if .Events %}
+
+// fake{% .E.Name %}Events records the events, or fails with err.
+type fake{% .E.Name %}Events struct {
+	created []domain.{% .E.Name %}
+	err     error
+}
+
+func (f *fake{% .E.Name %}Events) {% .E.Name %}Created(_ context.Context, v domain.{% .E.Name %}) error {
+	f.created = append(f.created, v)
+	return f.err
+}
+{%- end %}
+
+func Test{% .E.Names %}(t *testing.T) {
+	tests := []struct {
+		name  string
+		run   func(context.Context, *usecases.{% .E.Names %}) error
+		want  error
+	}{
+		{"create then get", func(ctx context.Context, u *usecases.{% .E.Names %}) error {
+			v, err := u.Create(ctx, "first")
+			if err != nil {
+				return err
+			}
+			got, err := u.Get(ctx, v.ID)
+			if err == nil && got != v {
+				t.Errorf("Get = %+v, want %+v", got, v)
+			}
+			return err
+		}, nil},
+		{"get missing", func(ctx context.Context, u *usecases.{% .E.Names %}) error {
+			_, err := u.Get(ctx, "missing")
+			return err
+		}, errs.ErrNotFound},
+		{"delete missing", func(ctx context.Context, u *usecases.{% .E.Names %}) error {
+			return u.Delete(ctx, "missing")
+		}, errs.ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := usecases.New{% .E.Names %}(memstore.New{% .E.Names %}(){% if .Events %}, nil, log.Discard(){% end %})
+			if err := tt.run(t.Context(), u); !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+{%- if .Events %}
+
+func TestCreate{% .E.Name %}PublishesEvent(t *testing.T) {
+	tests := []struct {
+		name    string
+		pubErr  error
+	}{
+		{"published", nil},
+		// A failed publish is logged; the {% .E.Words %} is still created.
+		{"publish fails", errors.New("broker down")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := &fake{% .E.Name %}Events{err: tt.pubErr}
+			u := usecases.New{% .E.Names %}(memstore.New{% .E.Names %}(), ev, log.Discard())
+			v, err := u.Create(t.Context(), "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ev.created) != 1 || ev.created[0] != v {
+				t.Errorf("events = %+v, want one for %+v", ev.created, v)
+			}
+		})
+	}
+}
+{%- end %}

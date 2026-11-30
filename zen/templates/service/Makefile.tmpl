@@ -41,7 +41,7 @@ LOCAL_QUEUES := {% .Name %}-items
 
 .PHONY: generate build test lint check breaking run tidy docker{% if .Worker %} run-worker{% end %}{% if .Compose %} up down{% end %}{% if .SQL %} migrate-up migrate-down migrate-status{% end %}
 
-# Regenerate gen/ from proto/{% if .SQL %} and internal/store/{% .StoreDir %}/sqlcdb from the SQL{% end %}.
+# Regenerate pb/ from proto/{% if .SQL %} and internal/repository/{% .StoreDir %}/sqlcdb from the SQL{% end %}.
 # The generated code is committed; CI fails if it is stale.
 generate:
 	$(BUF) generate
