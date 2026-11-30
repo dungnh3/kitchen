@@ -6,13 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path"
 	"slices"
 	"strings"
-
-	"charm.land/huh/v2"
 
 	"github.com/dungnh3/kitchen/zen/internal/scaffold"
 )
@@ -233,19 +230,27 @@ type serviceTemplateData struct {
 	Actions             actionPins
 }
 
-func newService(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) error {
+// newService runs "zen new service". ask is nil without a terminal; with
+// one, a missing -module (and no -yes) starts the questions.
+func newService(ctx context.Context, args []string, ask asker, stdout, stderr io.Writer) error {
 	p, err := parseServiceFlags(args, stderr)
 	if err != nil {
 		return err
 	}
-	if p.Module == "" && !p.Yes && isTerminal(stdin) {
-		if err := promptService(ctx, &p); err != nil {
+	interactive := ask != nil && p.Module == "" && !p.Yes
+	if interactive {
+		if err := askService(ctx, ask, &p); err != nil {
 			return err
 		}
 	}
 	p.applyDefaults()
 	if err := p.validate(); err != nil {
 		return err
+	}
+	if interactive && !p.DryRun {
+		if err := confirmCreate(ctx, ask, p.Dir); err != nil {
+			return err
+		}
 	}
 	files, err := renderService(p)
 	if err != nil {
@@ -323,7 +328,8 @@ func parseServiceFlags(args []string, stderr io.Writer) (serviceParams, error) {
 	if err := parseFlags(fs, args); err != nil {
 		return p, err
 	}
-	fs.Visit(func(f *flag.Flag) { p.brokerSet = p.brokerSet || f.Name == "pubsub" })
+	p.set = setFlags(fs)
+	p.brokerSet = p.set["pubsub"]
 	return p, nil
 }
 
@@ -493,63 +499,83 @@ func matchesAny(rel string, patterns []string) bool {
 	return false
 }
 
-func promptService(ctx context.Context, p *serviceParams) error {
-	form := huh.NewForm(
-		huh.NewGroup(
-			huh.NewInput().Title("Go module path").Placeholder("github.com/acme/orders").
-				Value(&p.Module).Validate(validateModule),
-			huh.NewInput().Title("Service name").Description("Leave empty to use the last element of the module path.").
-				Value(&p.Name),
-			huh.NewInput().Title("Description").Value(&p.Description),
-			huh.NewSelect[string]().Title("Database").Options(
-				huh.NewOption("PostgreSQL (pgx, sqlc, goose migrations)", dbPostgres),
-				huh.NewOption("MySQL (database/sql, sqlc, goose migrations)", dbMySQL),
-				huh.NewOption("None", dbNone),
-			).Value(&p.DB),
-			huh.NewMultiSelect[string]().Title("Optional features").
-				Description("Each one wires a kitchen package; outbox needs PostgreSQL and pubsub, jobs needs a database, webhooks needs jobs.").
-				Options(featureOptions()...).Value(&p.With).
-				Validate(func(with []string) error {
-					if slices.Contains(with, withOutbox) && (p.DB != dbPostgres || !slices.Contains(with, withPubSub)) {
-						return errors.New("outbox needs PostgreSQL and pubsub")
-					}
-					if slices.Contains(with, withJobs) && p.DB == dbNone {
-						return errors.New("jobs needs PostgreSQL or MySQL")
-					}
-					if slices.Contains(with, withWebhooks) && !slices.Contains(with, withJobs) {
-						return errors.New("webhooks needs jobs")
-					}
-					return nil
-				}),
-			huh.NewSelect[string]().Title("Token verification").Options(
-				huh.NewOption("JWTs checked against the issuer's JWKS", authJWKS),
-				huh.NewOption("Opaque tokens through RFC 7662 introspection", authIntrospection),
-			).Value(&p.Auth),
-			huh.NewSelect[string]().Title("CI workflow").Options(
-				huh.NewOption("Self-contained GitHub Actions", ciStandalone),
-				huh.NewOption("Reusable workflow pinned to a commit", ciReusable),
-			).Value(&p.CI),
-		),
-		huh.NewGroup(
-			huh.NewSelect[string]().Title("Message broker").Options(
-				huh.NewOption("Google Cloud Pub/Sub", brokerGCP),
-				huh.NewOption("Kafka", brokerKafka),
-				huh.NewOption("Amazon SQS", brokerSQS),
-			).Value(&p.Broker),
-		).WithHideFunc(func() bool { return !slices.Contains(p.With, withPubSub) }),
-		huh.NewGroup(
-			huh.NewInput().Title("Reusable workflow").
-				Placeholder("acme/devops-workflows/.github/workflows/go.yml@<sha>").
-				Value(&p.CIWorkflow).Validate(validateWorkflow),
-		).WithHideFunc(func() bool { return p.CI != ciReusable }),
-	)
-	return form.RunWithContext(ctx)
+// askService asks, one at a time, for the values not given as flags. A
+// question that depends on an earlier answer is asked only when it applies,
+// and the features list offers only what the chosen database supports.
+func askService(ctx context.Context, a asker, p *serviceParams) error {
+	if err := p.askProject(ctx, a, "github.com/acme/orders", "Service name", "A gRPC and REST service."); err != nil {
+		return err
+	}
+	if !p.set["db"] {
+		if err := a.choose(ctx, question{id: "db", title: "Database", options: []option{
+			{"PostgreSQL (pgx, sqlc, goose migrations)", dbPostgres},
+			{"MySQL (database/sql, sqlc, goose migrations)", dbMySQL},
+			{"None", dbNone},
+		}}, &p.DB); err != nil {
+			return err
+		}
+	}
+	if !p.set["with"] {
+		if err := a.chooseMany(ctx, question{
+			id: "with", title: "Optional features",
+			help:         "Each one wires a kitchen package. Space toggles, enter confirms.",
+			options:      featureOptions(p.DB),
+			validateMany: validateFeatures,
+		}, &p.With); err != nil {
+			return err
+		}
+		if (slices.Contains(p.With, withLease) || slices.Contains(p.With, withCache)) && !slices.Contains(p.With, withRedis) {
+			p.With = append(p.With, withRedis)
+			a.note("redis added: lease and cache keep their state in Redis")
+		}
+	}
+	if slices.Contains(p.With, withPubSub) && !p.set["pubsub"] {
+		if err := a.choose(ctx, question{id: "pubsub", title: "Message broker", options: []option{
+			{"Google Cloud Pub/Sub", brokerGCP},
+			{"Kafka", brokerKafka},
+			{"Amazon SQS", brokerSQS},
+		}}, &p.Broker); err != nil {
+			return err
+		}
+	}
+	if !p.set["auth"] {
+		if err := a.choose(ctx, question{id: "auth", title: "Token verification", options: []option{
+			{"JWTs checked against the issuer's JWKS", authJWKS},
+			{"Opaque tokens through RFC 7662 introspection", authIntrospection},
+		}}, &p.Auth); err != nil {
+			return err
+		}
+	}
+	return p.askCI(ctx, a)
 }
 
-func featureOptions() []huh.Option[string] {
-	opts := make([]huh.Option[string], len(features))
-	for i, f := range features {
-		opts[i] = huh.NewOption(f.name+": "+f.desc, f.name)
+// featureOptions lists the features the database supports: outbox needs
+// PostgreSQL; jobs and webhooks need a SQL database.
+func featureOptions(db string) []option {
+	var opts []option
+	for _, f := range features {
+		switch f.name {
+		case withOutbox:
+			if db != dbPostgres {
+				continue
+			}
+		case withJobs, withWebhooks:
+			if db != dbPostgres && db != dbMySQL {
+				continue
+			}
+		}
+		opts = append(opts, option{f.name + ": " + f.desc, f.name})
 	}
 	return opts
+}
+
+// validateFeatures checks the dependencies between the chosen features.
+func validateFeatures(with []string) error {
+	if slices.Contains(with, withOutbox) && !slices.Contains(with, withPubSub) {
+		return errors.New("outbox needs pubsub")
+	}
+	if slices.Contains(with, withWebhooks) && !slices.Contains(with, withJobs) {
+		return errors.New("webhooks needs jobs")
+	}
+	return nil
 }

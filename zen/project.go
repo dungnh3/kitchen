@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,9 @@ type projectParams struct {
 	// KitchenVersion is the version of the kitchen modules in go.mod.
 	KitchenVersion string
 	Yes            bool
+	// set records the flags given on the command line; the questions skip
+	// them.
+	set map[string]bool
 }
 
 // CI modes.
@@ -71,11 +75,11 @@ func (p *projectParams) validate() []error {
 	} else if err := validateModule(p.Module); err != nil {
 		errs = append(errs, err)
 	}
-	if !nameRE.MatchString(p.Name) {
-		errs = append(errs, fmt.Errorf("-name %q: use lower-case letters, digits and dashes", p.Name))
+	if err := validateName(p.Name); err != nil {
+		errs = append(errs, err)
 	}
-	if strings.ContainsAny(p.Description, "\n\r") {
-		errs = append(errs, errors.New("-description must be one line"))
+	if err := validateDescription(p.Description); err != nil {
+		errs = append(errs, err)
 	}
 	switch p.CI {
 	case ciStandalone:
@@ -110,6 +114,113 @@ func validateModule(m string) error {
 func validateWorkflow(w string) error {
 	if !workflowRE.MatchString(w) {
 		return fmt.Errorf("-ci-workflow %q: want owner/repo/.github/workflows/file.yml@<40-char commit SHA> (tags and branches are mutable)", w)
+	}
+	return nil
+}
+
+// setFlags returns the names of the flags set on the command line.
+func setFlags(fs *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
+// askProject asks for the module, name, directory and description that
+// were not given as flags. defaultDesc is the description used when the
+// user keeps the default.
+func (p *projectParams) askProject(ctx context.Context, a asker, example, nameTitle, defaultDesc string) error {
+	if !p.set["module"] {
+		if err := a.input(ctx, question{
+			id: "module", title: "Go module path", placeholder: example, validate: validateModule,
+		}, &p.Module); err != nil {
+			return err
+		}
+	}
+	base := path.Base(p.Module)
+	if !p.set["name"] {
+		p.Name = base
+		if err := a.input(ctx, question{
+			id: "name", title: nameTitle, help: "Lower-case letters, digits and dashes.", validate: validateName,
+		}, &p.Name); err != nil {
+			return err
+		}
+	}
+	if !p.set["dir"] {
+		p.Dir = base
+		if err := a.input(ctx, question{
+			id: "dir", title: "Output directory", help: "It must not exist or must be empty.", validate: validateDir,
+		}, &p.Dir); err != nil {
+			return err
+		}
+	}
+	if !p.set["description"] {
+		p.Description = defaultDesc
+		if err := a.input(ctx, question{
+			id: "description", title: "Description", help: "One line for the README.", validate: validateDescription,
+		}, &p.Description); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// askCI asks for the CI workflow when it was not given as a flag, and for
+// the reusable workflow when that is the choice.
+func (p *projectParams) askCI(ctx context.Context, a asker) error {
+	if !p.set["ci"] {
+		if err := a.choose(ctx, question{id: "ci", title: "CI workflow", options: []option{
+			{"Self-contained GitHub Actions", ciStandalone},
+			{"Reusable workflow pinned to a commit", ciReusable},
+		}}, &p.CI); err != nil {
+			return err
+		}
+	}
+	if p.CI == ciReusable && !p.set["ci-workflow"] {
+		if err := a.input(ctx, question{
+			id: "ci-workflow", title: "Reusable workflow",
+			placeholder: "acme/devops-workflows/.github/workflows/go.yml@<sha>", validate: validateWorkflow,
+		}, &p.CIWorkflow); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateName(n string) error {
+	if !nameRE.MatchString(n) {
+		return fmt.Errorf("-name %q: use lower-case letters, digits and dashes", n)
+	}
+	return nil
+}
+
+func validateDescription(d string) error {
+	if strings.ContainsAny(d, "\n\r") {
+		return errors.New("-description must be one line")
+	}
+	return nil
+}
+
+// validateDir refuses a directory that is not empty or a path that is a
+// file, so the user hears it before answering the remaining questions.
+func validateDir(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("-dir must not be empty")
+	}
+	st, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !st.IsDir():
+		return fmt.Errorf("-dir %q is a file", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("-dir %q: %w", dir, scaffold.ErrNotEmpty)
 	}
 	return nil
 }

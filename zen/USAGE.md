@@ -89,16 +89,31 @@ What the defaults give you:
 
 ### Interactive prompts
 
-With a terminal on stdin, no `-module` and no `-yes`, the CLI asks for the
-values with a form: module path, name, description, database, optional
-features and message broker (`service` only), and CI workflow. It asks for
-the broker only when you pick `pubsub`, and for the reusable workflow only
-when you pick "Reusable workflow pinned to a commit". The form refuses
-`outbox` without PostgreSQL and `pubsub`. Run `zen new service` or
-`zen new mcp` with no flags to get the form.
+With a terminal on stdin, no `-module` and no `-yes`, `zen new` asks for
+the values one question at a time, like a survey: each question shows its
+default, and once answered it is echoed on one line before the next one.
+Questions whose flag you gave are skipped, so `zen new service -db mysql`
+asks everything but the database. The order is:
+
+1. module path, name, output directory and description;
+2. `service` only: database, optional features, message broker (only
+   with `pubsub`) and token verification;
+3. CI workflow, and the reusable workflow only when you pick "Reusable
+   workflow pinned to a commit";
+4. a last "Create the project in <dir>?"; answer no and nothing is
+   written (not asked with `-dry-run`).
+
+Each answer is checked as you give it: an invalid name, a module path that
+`module.CheckPath` refuses or a non-empty directory is reported at once.
+The features list offers only what the chosen database supports (`outbox`
+with PostgreSQL, `jobs` and `webhooks` with a SQL database), refuses
+`outbox` without `pubsub` and `webhooks` without `jobs`, and adds `redis`
+with a note when you pick `lease` or `cache`. Ctrl+C cancels without
+writing anything.
 
 Without a terminal, or with `-yes`, it uses flags only and fails on
-missing or invalid values. Use `-yes` in scripts and CI.
+missing or invalid values. Use `-yes` in scripts and CI. With `-module`
+it uses flags only too, so the commands in Quick start never ask.
 
 ## Configuration
 
@@ -325,6 +340,13 @@ files rather than copies here:
 
 Run it in a generated service; it reads `.zen.yaml` for the module,
 database and features. Names are lower-case words separated by dashes.
+
+With a terminal, a missing kind or name starts the questions: `zen add`
+alone asks what to add, offering only the kinds the service was generated
+for (`consumer` with `pubsub`, `job` with `lease`, `task` with `jobs`),
+then the name, then the kind's flags you did not give (`-plural` for a
+domain, `-every` for a job or a task). `zen add job cleanup` asks nothing.
+Without a terminal a missing name is a usage error.
 
 ```bash
 zen add domain order-item          # or: -plural people for an irregular plural

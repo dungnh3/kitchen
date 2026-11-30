@@ -7,9 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
-
-	"charm.land/huh/v2"
 
 	"github.com/dungnh3/kitchen/zen/internal/scaffold"
 )
@@ -58,19 +55,27 @@ type templateData struct {
 	Actions             actionPins
 }
 
-func newMCP(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) error {
+// newMCP runs "zen new mcp". ask is nil without a terminal; with one, a
+// missing -module (and no -yes) starts the questions.
+func newMCP(ctx context.Context, args []string, ask asker, stdout, stderr io.Writer) error {
 	p, err := parseMCPFlags(args, stderr)
 	if err != nil {
 		return err
 	}
-	if p.Module == "" && !p.Yes && isTerminal(stdin) {
-		if err := promptMCP(ctx, &p); err != nil {
+	interactive := ask != nil && p.Module == "" && !p.Yes
+	if interactive {
+		if err := askMCP(ctx, ask, &p); err != nil {
 			return err
 		}
 	}
 	p.applyDefaults()
 	if err := p.validate(); err != nil {
 		return err
+	}
+	if interactive {
+		if err := confirmCreate(ctx, ask, p.Dir); err != nil {
+			return err
+		}
 	}
 	files, err := renderMCP(p)
 	if err != nil {
@@ -90,7 +95,11 @@ func parseMCPFlags(args []string, stderr io.Writer) (mcpParams, error) {
 	fs.SetOutput(stderr)
 	p.addFlags(fs, "github.com/acme/mcp-notes", "server name reported to clients")
 	fs.StringVar(&p.MCPKitVersion, "mcpkit-version", defaultMCPKitVersion, "mcpkit version required in go.mod")
-	return p, parseFlags(fs, args)
+	if err := parseFlags(fs, args); err != nil {
+		return p, err
+	}
+	p.set = setFlags(fs)
+	return p, nil
 }
 
 func (p *mcpParams) applyDefaults() { p.projectParams.applyDefaults("An MCP server.") }
@@ -115,32 +124,10 @@ func renderMCP(p mcpParams) (scaffold.Files, error) {
 	})
 }
 
-func isTerminal(f *os.File) bool {
-	if f == nil {
-		return false
+// askMCP asks, one at a time, for the values not given as flags.
+func askMCP(ctx context.Context, a asker, p *mcpParams) error {
+	if err := p.askProject(ctx, a, "github.com/acme/mcp-notes", "Server name", "An MCP server."); err != nil {
+		return err
 	}
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
-
-func promptMCP(ctx context.Context, p *mcpParams) error {
-	form := huh.NewForm(
-		huh.NewGroup(
-			huh.NewInput().Title("Go module path").Placeholder("github.com/acme/mcp-notes").
-				Value(&p.Module).Validate(validateModule),
-			huh.NewInput().Title("Server name").Description("Leave empty to use the last element of the module path.").
-				Value(&p.Name),
-			huh.NewInput().Title("Description").Value(&p.Description),
-			huh.NewSelect[string]().Title("CI workflow").Options(
-				huh.NewOption("Self-contained GitHub Actions", ciStandalone),
-				huh.NewOption("Reusable workflow pinned to a commit", ciReusable),
-			).Value(&p.CI),
-		),
-		huh.NewGroup(
-			huh.NewInput().Title("Reusable workflow").
-				Placeholder("acme/devops-workflows/.github/workflows/go.yml@<sha>").
-				Value(&p.CIWorkflow).Validate(validateWorkflow),
-		).WithHideFunc(func() bool { return p.CI != ciReusable }),
-	)
-	return form.RunWithContext(ctx)
+	return p.askCI(ctx, a)
 }
