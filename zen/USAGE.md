@@ -105,6 +105,8 @@ asks everything but the database. The order is:
 
 Each answer is checked as you give it: an invalid name, a module path that
 `module.CheckPath` refuses or a non-empty directory is reported at once.
+Spaces around a typed answer are dropped; `-dir` given as a flag with spaces
+at its start or end is refused rather than creating a directory named so.
 The features list offers only what the chosen database supports (`outbox`
 with PostgreSQL, `jobs` and `webhooks` with a SQL database), refuses
 `outbox` without `pubsub` and `webhooks` without `jobs`, and adds `redis`

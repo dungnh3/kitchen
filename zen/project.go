@@ -96,6 +96,9 @@ func (p *projectParams) validate() []error {
 	if !semverRE.MatchString(p.KitchenVersion) {
 		errs = append(errs, fmt.Errorf("-kitchen-version %q is not a semantic version", p.KitchenVersion))
 	}
+	if p.Dir != strings.TrimSpace(p.Dir) {
+		errs = append(errs, fmt.Errorf("-dir %q has spaces at its start or end", p.Dir))
+	}
 	if p.Dir != "" && filepath.Clean(p.Dir) == "." {
 		if entries, err := os.ReadDir(p.Dir); err == nil && len(entries) > 0 {
 			errs = append(errs, scaffold.ErrNotEmpty)
@@ -205,6 +208,9 @@ func validateDescription(d string) error {
 func validateDir(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return errors.New("-dir must not be empty")
+	}
+	if dir != strings.TrimSpace(dir) {
+		return fmt.Errorf("-dir %q has spaces at its start or end", dir)
 	}
 	st, err := os.Stat(dir)
 	switch {

@@ -84,14 +84,25 @@ func (a huhAsker) answered(q question, answer string) {
 
 func (a huhAsker) input(ctx context.Context, q question, v *string) error {
 	f := huh.NewInput().Title(q.title).Description(q.help).Placeholder(q.placeholder).Value(v)
-	if q.validate != nil {
-		f.Validate(q.validate)
-	}
+	f.Validate(trimmedValidator(q.validate))
 	if err := a.run(ctx, f); err != nil {
 		return err
 	}
+	*v = strings.TrimSpace(*v)
 	a.answered(q, cmpOr(*v, "(empty)"))
 	return nil
+}
+
+// trimmedValidator validates the answer without the spaces around it, the
+// way input stores it, so a stray space is neither refused nor kept in a
+// path, a module path or a name. A nil validate accepts every answer.
+func trimmedValidator(validate func(string) error) func(string) error {
+	return func(s string) error {
+		if validate == nil {
+			return nil
+		}
+		return validate(strings.TrimSpace(s))
+	}
 }
 
 func (a huhAsker) choose(ctx context.Context, q question, v *string) error {

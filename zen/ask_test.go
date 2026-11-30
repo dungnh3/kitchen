@@ -233,6 +233,8 @@ func TestValidateDir(t *testing.T) {
 		{full, scaffold.ErrNotEmpty, "not empty"},
 		{filepath.Join(full, "a"), nil, "is a file"},
 		{" ", nil, "must not be empty"},
+		{filepath.Join(dir, "new") + " ", nil, "spaces at its start or end"},
+		{" " + filepath.Join(dir, "new"), nil, "spaces at its start or end"},
 	}
 	for _, tt := range tests {
 		err := validateDir(tt.dir)
@@ -391,5 +393,41 @@ func TestAddDurationDefault(t *testing.T) {
 	}
 	if every != time.Minute {
 		t.Errorf("every = %v, want the default 1m", every)
+	}
+}
+
+// TestTrimmedValidator: the validator sees the answer without the spaces
+// around it, and a nil validator accepts everything.
+func TestTrimmedValidator(t *testing.T) {
+	var got string
+	v := trimmedValidator(func(s string) error { got = s; return errors.New("seen") })
+	tests := []struct{ in, want string }{
+		{"orders", "orders"},
+		{"orders ", "orders"},
+		{"  github.com/acme/orders\t", "github.com/acme/orders"},
+		{"   ", ""},
+	}
+	for _, tt := range tests {
+		if err := v(tt.in); err == nil || got != tt.want {
+			t.Errorf("validator(%q) saw %q (err %v), want %q", tt.in, got, err, tt.want)
+		}
+	}
+	if err := trimmedValidator(nil)("anything "); err != nil {
+		t.Errorf("nil validator: %v", err)
+	}
+}
+
+// TestValidateRefusesDirWithSpaces: the flag path refuses a -dir with
+// spaces at its ends instead of creating a directory named like that.
+func TestValidateRefusesDirWithSpaces(t *testing.T) {
+	for _, dir := range []string{"orders ", " orders", "orders\t"} {
+		p, err := parseMCPFlags([]string{"-module", "github.com/acme/mcp-x", "-dir", dir}, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.applyDefaults()
+		if err := p.validate(); err == nil || !strings.Contains(err.Error(), "spaces at its start or end") {
+			t.Errorf("-dir %q: err = %v, want a spaces error", dir, err)
+		}
 	}
 }
