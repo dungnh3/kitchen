@@ -16,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
-	"github.com/acme/mcp-notes/internal/config"
+	"github.com/acme/mcp-notes/config"
 	"github.com/acme/mcp-notes/internal/tools"
 )
 

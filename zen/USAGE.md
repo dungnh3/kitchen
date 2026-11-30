@@ -238,7 +238,7 @@ and [testdata/golden/reusable](testdata/golden/reusable).
 | Path | What |
 |---|---|
 | `cmd/server/main.go` | `log.Setup` (stderr), config, `otelx/sdk`, mcpkit, then HTTP on kitchen `server` or stdio |
-| `internal/config/` | Environment config (stdlib), validated: https resource URL, issuers required with auth |
+| `config/` | Environment config (stdlib), validated: https resource URL, issuers required with auth |
 | `internal/tools/` | A typed example tool (`greet`) and its test with the `mcpkittest` in-memory client |
 | `Dockerfile`, `Makefile`, `.golangci.yml`, `.github/workflows/ci.yml` | Build, tasks, lint rules, CI |
 

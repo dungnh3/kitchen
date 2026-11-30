@@ -148,8 +148,8 @@ Generated tree (`zen new mcp`):
 ```
 go.mod                       go 1.26.0; mcpkit v0.1.0; go-sdk v1.8.0
 cmd/server/main.go           process logger (kitchen log, stderr) first, env config, otelx/sdk, http (kitchen server)|stdio
-internal/config/config.go    env + stdlib, validated (https resource URL, issuers)
-internal/config/config_test.go
+config/config.go             env + stdlib, validated (https resource URL, issuers)
+config/config_test.go
 internal/tools/tools.go      typed example tool
 internal/tools/tools_test.go mcpkittest in-memory client
 Dockerfile                   golang:1.27-alpine3.24 -> distroless static nonroot, netrc BuildKit secret
@@ -345,7 +345,7 @@ habits, keeping ports and adapters. It replaces the earlier `app`,
 | # | Decision (owner) | Alternatives | Why |
 |---|---|---|---|
 | L1 | `internal/bootstrap` is the composition root | `app`, `must`, `server` | Names the job; `must` suggests panics, `server` clashes with kitchen `server` |
-| L2 | `config/` at the root | `internal/config` | The owner's habit; importable by other modules, so the struct is API |
+| L2 | `config/` at the root | `internal/config` | The owner's habit; importable by other modules, so the struct is API; the MCP template follows |
 | L3 | `internal/domain` (types and rules, no tags) and `internal/usecases` (one type per domain), both flat | a package per feature; `domain/<feature>` | Simple to start; one file per domain keeps a later split cheap |
 | L4 | The repository and event interfaces live in `internal/usecases/ports.go` | `domain/`; `repository/` root | Interfaces on the consumer side; `domain` stays pure |
 | L5 | `internal/services` for the gRPC/REST handlers and the received webhooks (`webhook_<name>.go`) | `transport/grpc`, `handler` | The owner's habit |
