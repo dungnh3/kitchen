@@ -24,7 +24,9 @@ require (
 {%- end %}
 	github.com/caarlos0/env/v11 {% .Versions.Env %}
 	github.com/dungnh3/kitchen {% .KitchenVersion %}
+{%- if not .NoAuth %}
 	github.com/dungnh3/kitchen/auth {% .KitchenVersion %}
+{%- end %}
 {%- if .Lease %}
 	github.com/dungnh3/kitchen/lease/redis {% .KitchenVersion %}
 {%- end %}

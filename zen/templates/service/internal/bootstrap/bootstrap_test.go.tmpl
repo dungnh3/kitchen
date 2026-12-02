@@ -2,7 +2,7 @@ package bootstrap
 
 import (
 	"context"
-{%- if not .Introspection %}
+{%- if .JWKS %}
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,7 +12,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+{%- if not .NoAuth %}
 	"net/http/httptest"
+{%- end %}
 	"strings"
 	"testing"
 	"time"
@@ -123,9 +125,13 @@ func TestApp(t *testing.T) {
 {%- end %}
 
 	t.Run("crud", func(t *testing.T) {
+{%- if .NoAuth %}
+		url := start(t, base, opts...)
+{%- else %}
 		cfg := base
 		cfg.Auth.Disabled = true
 		url := start(t, cfg, opts...)
+{%- end %}
 
 		var item map[string]any
 		call(t, http.MethodPost, url+"/v1/items", `{"title":"first"}`, http.StatusOK, &item)
@@ -159,6 +165,8 @@ func TestApp(t *testing.T) {
 			t.Errorf("error status = %q, want NOT_FOUND", e.Error.Status)
 		}
 	})
+
+{%- if not .NoAuth %}
 
 	t.Run("auth", func(t *testing.T) {
 {%- if .Introspection %}
@@ -199,6 +207,7 @@ func TestApp(t *testing.T) {
 			t.Errorf("invalid token: status %d, want 401", resp.StatusCode)
 		}
 	})
+{%- end %}
 }
 
 type apiError struct {
@@ -327,7 +336,8 @@ func call(t *testing.T, method, url, body string, wantStatus int, out any) {
 	}
 }
 
-{%- if .Introspection %}
+{%- if .NoAuth %}
+{%- else if .Introspection %}
 // introspectionHandler is an RFC 7662 endpoint: "active-token" is an active
 // token for this service, every other token is inactive.
 func introspectionHandler(t *testing.T) http.Handler {

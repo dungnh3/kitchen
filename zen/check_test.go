@@ -56,7 +56,7 @@ func TestCheck(t *testing.T) {
 		wantErr error
 		wantOut string
 	}{
-		{"fresh project", func(*testing.T, string) {}, nil, "5 managed files checked"},
+		{"fresh project", func(*testing.T, string) {}, nil, "4 managed files checked"},
 		{"edited", func(t *testing.T, dir string) {
 			appendFile(t, filepath.Join(dir, ".golangci.yml"), "# local tweak\n")
 		}, errEdited, ".golangci.yml: edited by hand"},
@@ -68,7 +68,7 @@ func TestCheck(t *testing.T) {
 		{"owned by the project", func(t *testing.T, dir string) {
 			appendFile(t, filepath.Join(dir, ".golangci.yml"), "# local tweak\n")
 			editManifest(t, dir, func(m *manifest) { delete(m.Managed, ".golangci.yml") })
-		}, nil, "4 managed files checked"},
+		}, nil, "3 managed files checked"},
 		{"older template", func(t *testing.T, dir string) {
 			old := []byte("# written by an older zen\n")
 			if err := os.WriteFile(filepath.Join(dir, ".dockerignore"), old, 0o600); err != nil {
@@ -99,19 +99,20 @@ func TestCheck(t *testing.T) {
 
 func TestCheckWrite(t *testing.T) {
 	dir := newCheckProject(t)
-	// .dockerignore comes from an older template; CI was removed from the
-	// manifest and the project (a managed file that is new to the project);
+	// .dockerignore comes from an older template; buf.gen.yaml was removed
+	// from the manifest and the project (a managed file that is new to the
+	// project);
 	// .golangci.yml was edited and must survive -write.
 	old := []byte("# written by an older zen\n")
 	if err := os.WriteFile(filepath.Join(dir, ".dockerignore"), old, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, ".github", "workflows", "ci.yml")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "buf.gen.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	editManifest(t, dir, func(m *manifest) {
 		m.Managed[".dockerignore"] = hashOf(old)
-		delete(m.Managed, ".github/workflows/ci.yml")
+		delete(m.Managed, "buf.gen.yaml")
 	})
 	appendFile(t, filepath.Join(dir, ".golangci.yml"), "# local tweak\n")
 
@@ -119,7 +120,7 @@ func TestCheckWrite(t *testing.T) {
 	if !errors.Is(err, errEdited) {
 		t.Fatalf("err = %v, want errEdited\n%s", err, out)
 	}
-	for _, want := range []string{".dockerignore: updated", ".github/workflows/ci.yml: updated"} {
+	for _, want := range []string{".dockerignore: updated", "buf.gen.yaml: updated"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output %q lacks %q", out, want)
 		}

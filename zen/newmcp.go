@@ -26,19 +26,6 @@ const (
 	golangciLintVersion   = "v2.15.0"
 )
 
-// actions pins GitHub Actions to full commit SHAs (tag in the comment).
-var actions = actionPins{
-	Checkout:     "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-	SetupGo:      "d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
-	GolangciLint: "ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0",
-	SetupBuildx:  "f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1",
-	BuildPush:    "c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0",
-}
-
-type actionPins struct {
-	Checkout, SetupGo, GolangciLint, SetupBuildx, BuildPush string
-}
-
 type mcpParams struct {
 	projectParams
 	MCPKitVersion string
@@ -52,7 +39,6 @@ type templateData struct {
 	GoImage             string
 	RuntimeImage        string
 	GolangciLintVersion string
-	Actions             actionPins
 }
 
 // newMCP runs "zen new mcp". ask is nil without a terminal; with one, a
@@ -77,15 +63,19 @@ func newMCP(ctx context.Context, args []string, ask asker, stdout, stderr io.Wri
 			return err
 		}
 	}
-	files, err := renderMCP(p)
+	files, get, err := renderMCPRefs(p)
 	if err != nil {
 		return err
 	}
 	if err := scaffold.Write(p.Dir, files); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(stdout, "Created %s (%d files).\n\nNext steps:\n  cd %s\n  go mod tidy\n  make test\n  make run\n",
-		p.Dir, len(files), p.Dir)
+	goGetStep := ""
+	if len(get) > 0 {
+		goGetStep = "  " + goGet(get) + "\n"
+	}
+	_, _ = fmt.Fprintf(stdout, "Created %s (%d files).\n\nNext steps:\n%s%s  go mod tidy\n  make test\n  make run\n",
+		p.Dir, len(files), cdStep(p.Dir), goGetStep)
 	return nil
 }
 
@@ -94,7 +84,7 @@ func parseMCPFlags(args []string, stderr io.Writer) (mcpParams, error) {
 	fs := flag.NewFlagSet("zen new mcp", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	p.addFlags(fs, "github.com/acme/mcp-notes", "server name reported to clients")
-	fs.StringVar(&p.MCPKitVersion, "mcpkit-version", defaultMCPKitVersion, "mcpkit version required in go.mod")
+	fs.StringVar(&p.MCPKitVersion, "mcpkit-version", defaultRef, "mcpkit version: a semantic version, or a branch or commit that go get resolves into a pseudo-version")
 	if err := parseFlags(fs, args); err != nil {
 		return p, err
 	}
@@ -102,32 +92,46 @@ func parseMCPFlags(args []string, stderr io.Writer) (mcpParams, error) {
 	return p, nil
 }
 
-func (p *mcpParams) applyDefaults() { p.projectParams.applyDefaults("An MCP server.") }
-
 func (p *mcpParams) validate() error {
 	errs := p.projectParams.validate()
-	if !semverRE.MatchString(p.MCPKitVersion) {
-		errs = append(errs, fmt.Errorf("-mcpkit-version %q is not a semantic version", p.MCPKitVersion))
+	if err := validateVersion("-mcpkit-version", p.MCPKitVersion); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
 func renderMCP(p mcpParams) (scaffold.Files, error) {
-	return scaffold.Render(templatesFS, "templates/mcp", templateData{
-		mcpParams:           p,
+	files, _, err := renderMCPRefs(p)
+	return files, err
+}
+
+// renderMCPRefs renders the project. The kitchen requirements whose version
+// is a branch or a commit are left out of go.mod and returned as "go get"
+// arguments.
+func renderMCPRefs(p mcpParams) (scaffold.Files, []string, error) {
+	tp := p
+	tp.KitchenVersion, tp.MCPKitVersion = releaseOr(p.KitchenVersion), releaseOr(p.MCPKitVersion)
+	files, err := scaffold.Render(templatesFS, "templates/mcp", templateData{
+		mcpParams:           tp,
 		GoSDKVersion:        goSDKVersion,
 		GoDirective:         goDirective,
 		GoImage:             goImage,
 		RuntimeImage:        runtimeImage,
 		GolangciLintVersion: golangciLintVersion,
-		Actions:             actions,
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	get, err := floatKitchen(files, p.Module, func(path string) string {
+		if path == kitchenPath+"/mcpkit" {
+			return p.MCPKitVersion
+		}
+		return p.KitchenVersion
+	})
+	return files, get, err
 }
 
 // askMCP asks, one at a time, for the values not given as flags.
 func askMCP(ctx context.Context, a asker, p *mcpParams) error {
-	if err := p.askProject(ctx, a, "github.com/acme/mcp-notes", "Server name", "An MCP server."); err != nil {
-		return err
-	}
-	return p.askCI(ctx, a)
+	return p.askProject(ctx, a, "github.com/acme/mcp-notes", "Server name")
 }

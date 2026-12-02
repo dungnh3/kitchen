@@ -22,9 +22,8 @@ type projectParams struct {
 	Dir         string
 	Name        string
 	Description string
-	CI          string
-	CIWorkflow  string
-	// KitchenVersion is the version of the kitchen modules in go.mod.
+	// KitchenVersion is the version of the kitchen modules: a release, or a
+	// branch or commit that "go get" resolves.
 	KitchenVersion string
 	Yes            bool
 	// set records the flags given on the command line; the questions skip
@@ -32,24 +31,16 @@ type projectParams struct {
 	set map[string]bool
 }
 
-// CI modes.
-const (
-	ciStandalone = "standalone"
-	ciReusable   = "reusable"
-)
-
 func (p *projectParams) addFlags(fs *flag.FlagSet, example, nameUsage string) {
 	fs.StringVar(&p.Module, "module", "", "Go module path of the new project, e.g. "+example+" (required)")
-	fs.StringVar(&p.Dir, "dir", "", "output directory; must not exist or be empty (default: last element of -module)")
+	fs.StringVar(&p.Dir, "dir", "", `output directory; must not exist or be empty, apart from a .git. "." generates into the current directory, with no folder of its own (default: last element of -module)`)
 	fs.StringVar(&p.Name, "name", "", nameUsage+" (default: last element of -module)")
 	fs.StringVar(&p.Description, "description", "", "one-line description for the README")
-	fs.StringVar(&p.CI, "ci", ciStandalone, `CI workflow: "standalone" (self-contained GitHub Actions) or "reusable"`)
-	fs.StringVar(&p.CIWorkflow, "ci-workflow", "", "reusable workflow for -ci=reusable: owner/repo/.github/workflows/file.yml@<40-char commit SHA>")
-	fs.StringVar(&p.KitchenVersion, "kitchen-version", defaultKitchenVersion, "version of the kitchen modules required in go.mod")
+	fs.StringVar(&p.KitchenVersion, "kitchen-version", defaultRef, "version of the kitchen modules: a semantic version, or a branch or commit that go get resolves into a pseudo-version")
 	fs.BoolVar(&p.Yes, "yes", false, "never prompt; use flags only")
 }
 
-func (p *projectParams) applyDefaults(description string) {
+func (p *projectParams) applyDefaults() {
 	base := path.Base(p.Module)
 	if p.Name == "" {
 		p.Name = base
@@ -57,15 +48,11 @@ func (p *projectParams) applyDefaults(description string) {
 	if p.Dir == "" {
 		p.Dir = base
 	}
-	if p.Description == "" {
-		p.Description = description
-	}
 }
 
 var (
-	nameRE     = regexp.MustCompile(`^[a-z][a-z0-9-]*[a-z0-9]$`)
-	workflowRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@[0-9a-f]{40}$`)
-	semverRE   = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
+	nameRE   = regexp.MustCompile(`^[a-z][a-z0-9-]*[a-z0-9]$`)
+	semverRE = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
 )
 
 func (p *projectParams) validate() []error {
@@ -81,26 +68,14 @@ func (p *projectParams) validate() []error {
 	if err := validateDescription(p.Description); err != nil {
 		errs = append(errs, err)
 	}
-	switch p.CI {
-	case ciStandalone:
-		if p.CIWorkflow != "" {
-			errs = append(errs, errors.New("-ci-workflow requires -ci=reusable"))
-		}
-	case ciReusable:
-		if err := validateWorkflow(p.CIWorkflow); err != nil {
-			errs = append(errs, err)
-		}
-	default:
-		errs = append(errs, fmt.Errorf("-ci %q: want %q or %q", p.CI, ciStandalone, ciReusable))
-	}
-	if !semverRE.MatchString(p.KitchenVersion) {
-		errs = append(errs, fmt.Errorf("-kitchen-version %q is not a semantic version", p.KitchenVersion))
+	if err := validateVersion("-kitchen-version", p.KitchenVersion); err != nil {
+		errs = append(errs, err)
 	}
 	if p.Dir != strings.TrimSpace(p.Dir) {
 		errs = append(errs, fmt.Errorf("-dir %q has spaces at its start or end", p.Dir))
 	}
 	if p.Dir != "" && filepath.Clean(p.Dir) == "." {
-		if entries, err := os.ReadDir(p.Dir); err == nil && len(entries) > 0 {
+		if entries, err := os.ReadDir(p.Dir); err == nil && scaffold.Occupied(entries) {
 			errs = append(errs, scaffold.ErrNotEmpty)
 		}
 	}
@@ -114,13 +89,6 @@ func validateModule(m string) error {
 	return nil
 }
 
-func validateWorkflow(w string) error {
-	if !workflowRE.MatchString(w) {
-		return fmt.Errorf("-ci-workflow %q: want owner/repo/.github/workflows/file.yml@<40-char commit SHA> (tags and branches are mutable)", w)
-	}
-	return nil
-}
-
 // setFlags returns the names of the flags set on the command line.
 func setFlags(fs *flag.FlagSet) map[string]bool {
 	set := map[string]bool{}
@@ -128,10 +96,17 @@ func setFlags(fs *flag.FlagSet) map[string]bool {
 	return set
 }
 
+// Where the project is generated, the answer to the "location" question.
+const (
+	locationNew  = "new"
+	locationHere = "here"
+)
+
 // askProject asks for the module, name, directory and description that
-// were not given as flags. defaultDesc is the description used when the
-// user keeps the default.
-func (p *projectParams) askProject(ctx context.Context, a asker, example, nameTitle, defaultDesc string) error {
+// were not given as flags. The directory is either a new one or the current
+// directory, where the project then has no folder of its own. The
+// description is empty unless the user types one.
+func (p *projectParams) askProject(ctx context.Context, a asker, example, nameTitle string) error {
 	if !p.set["module"] {
 		if err := a.input(ctx, question{
 			id: "module", title: "Go module path", placeholder: example, validate: validateModule,
@@ -149,17 +124,13 @@ func (p *projectParams) askProject(ctx context.Context, a asker, example, nameTi
 		}
 	}
 	if !p.set["dir"] {
-		p.Dir = base
-		if err := a.input(ctx, question{
-			id: "dir", title: "Output directory", help: "It must not exist or must be empty.", validate: validateDir,
-		}, &p.Dir); err != nil {
+		if err := p.askDir(ctx, a, base); err != nil {
 			return err
 		}
 	}
 	if !p.set["description"] {
-		p.Description = defaultDesc
 		if err := a.input(ctx, question{
-			id: "description", title: "Description", help: "One line for the README.", validate: validateDescription,
+			id: "description", title: "Description", help: "One line for the README. Leave empty for none.", validate: validateDescription,
 		}, &p.Description); err != nil {
 			return err
 		}
@@ -167,26 +138,53 @@ func (p *projectParams) askProject(ctx context.Context, a asker, example, nameTi
 	return nil
 }
 
-// askCI asks for the CI workflow when it was not given as a flag, and for
-// the reusable workflow when that is the choice.
-func (p *projectParams) askCI(ctx context.Context, a asker) error {
-	if !p.set["ci"] {
-		if err := a.choose(ctx, question{id: "ci", title: "CI workflow", options: []option{
-			{"Self-contained GitHub Actions", ciStandalone},
-			{"Reusable workflow pinned to a commit", ciReusable},
-		}}, &p.CI); err != nil {
-			return err
+// askDir asks where to generate the project.
+func (p *projectParams) askDir(ctx context.Context, a asker, base string) error {
+	where := locationNew
+	if err := a.choose(ctx, question{id: "location", title: "Output directory", options: []option{
+		{"A new directory", locationNew},
+		{"The current directory (cmd, internal, config... go straight into it)", locationHere},
+	}, validate: func(v string) error {
+		if v == locationHere {
+			return validateHere()
+		}
+		return nil
+	}}, &where); err != nil {
+		return err
+	}
+	if where == locationHere {
+		p.Dir = "."
+		return nil
+	}
+	p.Dir = base
+	return a.input(ctx, question{
+		id: "dir", title: "Directory name", help: "It must not exist or must be empty.", validate: validateDir,
+	}, &p.Dir)
+}
+
+// validateHere checks that the project can go into the current directory.
+// It names what is in the way, since "not empty" alone does not say what to
+// remove or that the other choice exists.
+func validateHere() error {
+	err := validateDir(".")
+	if !errors.Is(err, scaffold.ErrNotEmpty) {
+		return err
+	}
+	entries, rerr := os.ReadDir(".")
+	if rerr != nil {
+		return rerr
+	}
+	var names []string
+	for _, e := range entries {
+		if !scaffold.Ignored(e.Name()) {
+			names = append(names, e.Name())
 		}
 	}
-	if p.CI == ciReusable && !p.set["ci-workflow"] {
-		if err := a.input(ctx, question{
-			id: "ci-workflow", title: "Reusable workflow",
-			placeholder: "acme/devops-workflows/.github/workflows/go.yml@<sha>", validate: validateWorkflow,
-		}, &p.CIWorkflow); err != nil {
-			return err
-		}
+	more := ""
+	if len(names) > 3 {
+		names, more = names[:3], ", ..."
 	}
-	return nil
+	return fmt.Errorf("the current directory is not empty (it has %s%s): pick \"A new directory\", or run zen in an empty directory", strings.Join(names, ", "), more)
 }
 
 func validateName(n string) error {
@@ -225,7 +223,7 @@ func validateDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	if len(entries) > 0 {
+	if scaffold.Occupied(entries) {
 		return fmt.Errorf("-dir %q: %w", dir, scaffold.ErrNotEmpty)
 	}
 	return nil

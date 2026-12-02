@@ -261,7 +261,6 @@ func (c Config) validateDeps() error {
 	// zen:clients-validate
 	return errors.Join(errs...)
 }
-
 func (c Config) validateAuth() error {
 	a := c.Auth
 	if a.Disabled {

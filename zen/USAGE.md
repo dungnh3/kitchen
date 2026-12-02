@@ -76,16 +76,18 @@ make run-stdio    # stdio, for desktop clients and the MCP Inspector
 
 What the defaults give you:
 
-- The directory and the name are the last element of `-module`.
+- The directory and the name are the last element of `-module`. The
+  description is empty.
 - `zen new service` runs code generation for you: `go mod tidy -e`,
   `buf generate`, `go mod tidy`. The first run downloads modules and buf.
-- The CLI never overwrites anything. It refuses a non-empty directory and
-  writes only inside it.
+- The CLI never overwrites anything. It refuses a non-empty directory (`.git`,
+  `.idea`, `.vscode` and `.DS_Store` do not count) and writes only inside it. With `-dir .` the
+  project goes straight into the current directory: `cmd/`, `internal/`,
+  `config/` and the rest, with no folder of their own.
 - `.go` output is gofmt'd. A template error fails generation, not your build.
-- CI is a self-contained GitHub Actions workflow with every action pinned
-  to a commit SHA.
 - `make run` sets `AUTH_DISABLED=true` for local runs only. Without it the
-  service refuses to start until `AUTH_*` is set.
+  service refuses to start until `AUTH_*` is set. (With `-auth none` there is
+  no authentication to switch off.)
 
 ### Interactive prompts
 
@@ -95,12 +97,15 @@ default, and once answered it is echoed on one line before the next one.
 Questions whose flag you gave are skipped, so `zen new service -db mysql`
 asks everything but the database. The order is:
 
-1. module path, name, output directory and description;
+1. module path, name, output directory and description. The output
+   directory is a choice: "A new directory", which then asks for its name, or
+   "The current directory", which writes `cmd/`, `internal/` and the rest
+   straight into it. The description may stay empty;
 2. `service` only: database, optional features, message broker (only
-   with `pubsub`) and token verification;
-3. CI workflow, and the reusable workflow only when you pick "Reusable
-   workflow pinned to a commit";
-4. a last "Create the project in <dir>?"; answer no and nothing is
+   with `pubsub`) and token verification. Optional features has a "None"
+   entry (selecting nothing means none too), and token verification
+   can be "None: no authentication, every caller is anonymous";
+3. a last "Create the project in <dir>?"; answer no and nothing is
    written (not asked with `-dry-run`).
 
 Each answer is checked as you give it: an invalid name, a module path that
@@ -126,12 +131,10 @@ Run `zen new service -h` or `zen new mcp -h` for the same list.
 | Flag | Default | When to change it |
 |---|---|---|
 | `-module` | (required) | Always. The Go module path, checked with `module.CheckPath` |
-| `-dir` | last element of `-module` | To write somewhere else. It must not exist or must be empty |
+| `-dir` | last element of `-module` | To write somewhere else, or `.` to generate into the current directory with no folder of its own. It must not exist or must be empty (`.git`, `.idea`, `.vscode` and `.DS_Store` do not count) |
 | `-name` | last element of `-module` | When the module path ends in something else, for example `mcp-tickets` with name `tickets`. Lower-case letters, digits and dashes |
-| `-description` | `A gRPC and REST service.` / `An MCP server.` | One line for the README |
-| `-ci` | `standalone` | `reusable` to call a shared workflow instead of the generated jobs |
-| `-ci-workflow` | | Required with `-ci=reusable`: `owner/repo/.github/workflows/file.yml@<40-char commit SHA>`. Tags and branches are refused because they are mutable |
-| `-kitchen-version` | `v0.1.0` | To require another version of the kitchen modules in `go.mod`. Must be a semantic version |
+| `-description` | empty | One line for the README |
+| `-kitchen-version` | `main` | A semantic version (`v0.1.0`) to require that release, or a branch or commit. A branch or commit is not written into `go.mod`: zen runs `go get <module>@<ref>` for each kitchen module, which records a pseudo-version of that commit |
 | `-yes` | `false` | Never prompt; use flags only |
 
 ### `zen new service` only
@@ -139,7 +142,7 @@ Run `zen new service -h` or `zen new mcp -h` for the same list.
 | Flag | Default | When to change it |
 |---|---|---|
 | `-db` | `postgres` | `mysql` for MySQL (`mysqlx`, database/sql, sqlc, goose; `internal/repository/mysql/`). `none` for a service without a database: an in-memory repository, no `migrations/`, `sqlc.yaml` or `internal/bootstrap/migrate.go` |
-| `-auth` | `jwks` | `introspection` for opaque tokens checked at an RFC 7662 endpoint (`auth.NewIntrospection`, cached; shared through Redis with `-with redis`) |
+| `-auth` | `jwks` | `introspection` for opaque tokens checked at an RFC 7662 endpoint (`auth.NewIntrospection`, cached; shared through Redis with `-with redis`), or `none` for a service without authentication: no `AUTH_*` settings and every caller is anonymous. Use `none` only behind a gateway or mesh that authenticates |
 | `-no-generate` | `false` | Skip `go mod tidy` and `buf generate`, for example offline or in a sandbox. The CLI prints the steps to run by hand |
 | `-with` | | Comma-separated optional features, see below |
 | `-dry-run` | `false` | List the files that would be generated, marking the managed ones; write nothing |
@@ -170,7 +173,7 @@ name and the default `ERROR_DOMAIN`. The example domain is always `item`
 
 | Flag | Default | When to change it |
 |---|---|---|
-| `-mcpkit-version` | `v0.1.0` | To require another `github.com/dungnh3/kitchen/mcpkit` version |
+| `-mcpkit-version` | `main` | Same as `-kitchen-version`, for `github.com/dungnh3/kitchen/mcpkit` |
 
 In an MCP server, `-name` is the server name reported to clients and the
 telemetry service name.
@@ -184,9 +187,8 @@ zen new service -module example.com/team/edge-gateway -name edge-gw -dir ./edge 
 # Kafka events without a database, plus periodic jobs.
 zen new service -module example.com/team/notify -db none -with pubsub,lease -pubsub kafka -yes
 
-# Reusable CI workflow pinned to a commit.
-zen new mcp -module example.com/team/mcp-tickets -name tickets \
-  -ci reusable -ci-workflow acme/devops-workflows/.github/workflows/go.yml@0123456789abcdef0123456789abcdef01234567 -yes
+# Into the current directory (an empty one, or one that only has .git or IDE folders).
+zen new service -module example.com/team/orders -dir . -yes
 ```
 
 ## What you get
@@ -227,28 +229,27 @@ The exact trees are in [testdata/golden](testdata/golden):
 | `.zen.yaml` | How the project was generated and the hash of each managed file; read by `zen check` |
 | `docs/ENV.md` | Every environment variable and what production needs |
 | `buf.yaml`, `buf.lock`, `buf.gen.yaml`, `sqlc.yaml` | Code generation; protoc plugins are `tool` deps in `go.mod` |
-| `Dockerfile`, `Makefile`, `.golangci.yml`, `.github/` | Build, tasks, lint rules, CI and a PR template |
+| `Dockerfile`, `Makefile`, `.golangci.yml`, `.github/` | Build, tasks, lint rules and a PR template |
 
 The generated `docs/ENV.md` lists every environment variable with its
 default. Read it first; this file does not repeat it.
 
 ### `zen new mcp`
 
-The exact tree is in [testdata/golden/standalone](testdata/golden/standalone)
-and [testdata/golden/reusable](testdata/golden/reusable).
+The exact tree is in [testdata/golden/default](testdata/golden/default)
+and [testdata/golden/named](testdata/golden/named).
 
 | Path | What |
 |---|---|
 | `cmd/server/main.go` | `log.Setup` (stderr), config, `otelx/sdk`, mcpkit, then HTTP on kitchen `server` or stdio |
 | `config/` | Environment config (stdlib), validated: https resource URL, issuers required with auth |
 | `internal/tools/` | A typed example tool (`greet`) and its test with the `mcpkittest` in-memory client |
-| `Dockerfile`, `Makefile`, `.golangci.yml`, `.github/workflows/ci.yml` | Build, tasks, lint rules, CI |
+| `Dockerfile`, `Makefile`, `.golangci.yml` | Build, tasks, lint rules |
 
 ## Managed files and `zen check`
 
 zen owns a few files of a generated service: `.golangci.yml` (the D5/D7
-rules), `Dockerfile`, `.dockerignore`, `.github/workflows/ci.yml` (SHA pins)
-and `buf.gen.yaml`. They start with a "Managed by zen" header, and
+rules), `Dockerfile`, `.dockerignore` and `buf.gen.yaml`. They start with a "Managed by zen" header, and
 `.zen.yaml` records the answers used to generate the project and the
 sha256 of each managed file. Every other file belongs to the project.
 
@@ -264,10 +265,10 @@ zen check -write     # update the unedited managed files to the current template
 | A managed file is new in the template and absent from the project | Warning; `-write` creates it |
 | A newer zen is released | Warning with the command to run (skipped with `-offline` or when the module proxy is unreachable) |
 
-`-write` never touches an edited file. The standalone CI workflow and
-`make check` run `zen check` at the version that generated the project,
-so CI fails on hand edits but not on a new zen release. With
-`-ci=reusable`, add the step to your shared workflow.
+`-write` never touches an edited file. `make check` runs `zen check` at the
+version that generated the project, so it fails on hand edits but not on a
+new zen release. The generated projects have no CI workflow: add
+`make check` to your own pipeline.
 
 | Flag | Default | When to change it |
 |---|---|---|
@@ -427,8 +428,8 @@ Add an RPC to an existing service, or a migration, by hand: see below.
 5. Run `make lint` (golangci-lint, `buf lint`, `sqlc vet`) and
    `make breaking` to compare the API with `main`.
 
-`pb/` and `sqlcdb/` are committed. CI runs `make generate` and fails if
-they are stale. A new gRPC service type is registered in the `svcs` list
+`pb/` and `sqlcdb/` are committed. Run `make generate` in your pipeline and
+fail if `git diff` is not empty. A new gRPC service type is registered in the `svcs` list
 of `internal/bootstrap/bootstrap.go` (`zen add domain` does it for you):
 
 ```go
@@ -538,23 +539,36 @@ In stdio mode the upstream token comes from `UPSTREAM_TOKEN`.
 
 Keep `ADMIN_ADDR` off the public network.
 
-### Unreleased kitchen versions
+### Following main, or a release
 
-`-kitchen-version` and `-mcpkit-version` only write versions into
-`go.mod`. To build against a local kitchen checkout, add a `replace` for
-each kitchen module the project requires, then tidy:
+By default the kitchen modules follow `main`. `go.mod` cannot hold a branch,
+so zen leaves the kitchen requirements out of it and runs, for the modules
+the project uses:
+
+```bash
+go get github.com/dungnh3/kitchen@main github.com/dungnh3/kitchen/auth@main ...
+```
+
+`go.mod` then pins the pseudo-version of the commit `main` had at that
+moment. It does not follow later commits: run the same `go get` again, or
+`go get -u github.com/dungnh3/kitchen/...@main`, to move it. With
+`-no-generate` (and for `zen new mcp`) zen prints the `go get` line as a
+next step. `make check` runs `zen check` at the same ref.
+
+Pass `-kitchen-version v0.1.0` (and `-mcpkit-version`) to require a release.
+That needs the release to exist: kitchen publishes its modules as tags in
+the order of D1 in `docs/decisions.md`, and a branch needs the tags its
+submodules require too (`go get` fails with "requires
+github.com/dungnh3/kitchen@v0.1.0, not ...@main" before the first tag).
+Private repositories need `GOPRIVATE=github.com/dungnh3`.
+
+To build against a local checkout, add a `replace` for each kitchen module
+the project requires, then tidy:
 
 ```bash
 go mod edit -replace github.com/dungnh3/kitchen=../kitchen
 go mod tidy
 ```
-
-### Reusable CI workflow
-
-With `-ci=reusable`, `.github/workflows/ci.yml` only calls your workflow,
-pinned to the SHA you passed, with `secrets: inherit`. The standalone
-service workflow also checks generated code, runs `buf lint`, and runs
-`buf breaking` on pull requests; your shared workflow must do that itself.
 
 ## Testing
 
@@ -612,8 +626,7 @@ the file set. Review a golden diff the way you would review real code.
 - Keep `ADMIN_ADDR` private, and point the probes at `/livez` and `/readyz`.
 - For an MCP server over HTTP, set `MCP_RESOURCE_URL` and
   `MCP_AUTH_SERVERS`, and list browser origins in `MCP_ALLOWED_ORIGINS`.
-- Keep `.golangci.yml` and the SHA pins in CI; `zen check` fails when
-  a managed file is edited.
+- Keep `.golangci.yml`; `zen check` fails when a managed file is edited.
 - `make docker` builds a distroless nonroot image. For private modules pass
   `--build-arg GOPRIVATE=...` and `--secret id=netrc,src=$HOME/.netrc`.
 

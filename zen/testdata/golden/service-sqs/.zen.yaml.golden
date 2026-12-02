@@ -11,11 +11,9 @@ answers:
   auth: jwks
   with: [pubsub, redis]
   pubsub: sqs
-  ci: standalone
   kitchen_version: v0.1.0
 managed:
   .dockerignore: sha256:37f8ea97d732a2a60bd118fa1d0e8368cc78c9c0899fd675bcae81d26e3ad0cf
-  .github/workflows/ci.yml: sha256:08fa47c7c2b67d68f568dc48a58f4669152d22cac2b3faa8b1819dbb4cdadb84
   .golangci.yml: sha256:c5ea6eef57d9a9b46f4e2c3a9bd54f1b0f89bc9a51f6ca42adc3f38d7ed11511
   Dockerfile: sha256:2cd0371f01883b1e1bc937c4c6cf1e7b7717fb609f53da51e7ef05afba094802
   buf.gen.yaml: sha256:0a8a2e21b9a21a63fa5e2685ab60702af26ee1088f0c1578bd39c7520a91c1ec

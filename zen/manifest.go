@@ -26,7 +26,6 @@ const manifestFile = ".zen.yaml"
 // "zen check -write" updates them to the current template.
 var serviceManaged = []string{
 	".dockerignore",
-	".github/workflows/ci.yml",
 	".golangci.yml",
 	"Dockerfile",
 	"buf.gen.yaml",
@@ -66,15 +65,13 @@ type serviceAnswers struct {
 	Auth           string   `yaml:"auth"`
 	With           []string `yaml:"with,flow"`
 	PubSub         string   `yaml:"pubsub,omitempty"`
-	CI             string   `yaml:"ci"`
-	CIWorkflow     string   `yaml:"ci_workflow,omitempty"`
 	KitchenVersion string   `yaml:"kitchen_version"`
 }
 
 func answersOf(p serviceParams) serviceAnswers {
 	a := serviceAnswers{
 		Module: p.Module, Name: p.Name, Description: p.Description, DB: p.DB, Auth: p.Auth,
-		With: slices.Clone(p.With), CI: p.CI, CIWorkflow: p.CIWorkflow, KitchenVersion: p.KitchenVersion,
+		With: slices.Clone(p.With), KitchenVersion: p.KitchenVersion,
 	}
 	if a.With == nil {
 		a.With = []string{}
@@ -89,7 +86,7 @@ func (a serviceAnswers) params() serviceParams {
 	return serviceParams{
 		projectParams: projectParams{
 			Module: a.Module, Name: a.Name, Description: a.Description,
-			CI: a.CI, CIWorkflow: a.CIWorkflow, KitchenVersion: a.KitchenVersion, Yes: true,
+			KitchenVersion: a.KitchenVersion, Yes: true,
 		},
 		DB: a.DB, Auth: a.Auth, With: slices.Clone(a.With), Broker: a.PubSub,
 	}

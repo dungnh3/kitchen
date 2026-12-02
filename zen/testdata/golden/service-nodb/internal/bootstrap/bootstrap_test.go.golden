@@ -2,15 +2,10 @@ package bootstrap
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -45,9 +40,7 @@ func TestApp(t *testing.T) {
 	var opts []Option
 
 	t.Run("crud", func(t *testing.T) {
-		cfg := base
-		cfg.Auth.Disabled = true
-		url := start(t, cfg, opts...)
+		url := start(t, base, opts...)
 
 		var item map[string]any
 		call(t, http.MethodPost, url+"/v1/items", `{"title":"first"}`, http.StatusOK, &item)
@@ -74,27 +67,6 @@ func TestApp(t *testing.T) {
 		call(t, http.MethodGet, url+"/v1/items/"+id, "", http.StatusNotFound, &e)
 		if e.Error.Status != "NOT_FOUND" {
 			t.Errorf("error status = %q, want NOT_FOUND", e.Error.Status)
-		}
-	})
-
-	t.Run("auth", func(t *testing.T) {
-		jwks := httptest.NewServer(jwksHandler(t))
-		defer jwks.Close()
-		cfg := base
-		cfg.Auth = config.Auth{Issuer: "https://issuer.example.com", JWKSURL: jwks.URL, Audience: Name}
-		url := start(t, cfg, opts...)
-
-		var e apiError
-		call(t, http.MethodGet, url+"/v1/items", "", http.StatusUnauthorized, &e)
-		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"/v1/items", nil)
-		req.Header.Set("Authorization", "Bearer not-a-jwt")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Errorf("invalid token: status %d, want 401", resp.StatusCode)
 		}
 	})
 }
@@ -175,29 +147,4 @@ func call(t *testing.T, method, url, body string, wantStatus int, out any) {
 			t.Fatalf("%s %s: %v: %s", method, url, err, b)
 		}
 	}
-}
-
-// jwksHandler serves a key set with one fresh ES256 key.
-func jwksHandler(t *testing.T) http.Handler {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := key.PublicKey.Bytes() // 0x04 || X || Y
-	if err != nil {
-		t.Fatal(err)
-	}
-	enc := base64.RawURLEncoding.EncodeToString
-	body, err := json.Marshal(map[string]any{"keys": []map[string]string{{
-		"kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": "test",
-		"x": enc(pub[1:33]), "y": enc(pub[33:]),
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(body)
-	})
 }

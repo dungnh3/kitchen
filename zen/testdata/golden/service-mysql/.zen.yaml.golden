@@ -10,11 +10,9 @@ answers:
   db: mysql
   auth: introspection
   with: [cache, jobs, redis, webhooks]
-  ci: standalone
   kitchen_version: v0.1.0
 managed:
   .dockerignore: sha256:37f8ea97d732a2a60bd118fa1d0e8368cc78c9c0899fd675bcae81d26e3ad0cf
-  .github/workflows/ci.yml: sha256:28b3e0ca69e95cca6d49ee60db93fb631d586c4806c18f71e552a6322307d62a
   .golangci.yml: sha256:1539ee82f63c25940c875a5e9b182dcd92a4e650923b0fa046ee1f24c4c295e8
   Dockerfile: sha256:2cd0371f01883b1e1bc937c4c6cf1e7b7717fb609f53da51e7ef05afba094802
   buf.gen.yaml: sha256:6ab4b39fd46023236e6bc45c35236166fd3cf2acc5bd00bdb20cf11960adf79e

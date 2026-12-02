@@ -62,7 +62,13 @@ func (s *scriptAsker) choose(_ context.Context, q question, v *string) error {
 	if a != nil {
 		*v = a.(string)
 	}
-	return s.offered(q, *v)
+	if err := s.offered(q, *v); err != nil {
+		return err
+	}
+	if q.validate != nil {
+		return q.validate(*v)
+	}
+	return nil
 }
 
 func (s *scriptAsker) chooseMany(_ context.Context, q question, v *[]string) error {
@@ -95,8 +101,8 @@ func (s *scriptAsker) note(msg string) { s.notes = append(s.notes, msg) }
 
 func TestAskService(t *testing.T) {
 	base := map[string]any{
-		"module": "github.com/acme/orders", "name": nil, "dir": nil, "description": nil,
-		"db": nil, "with": []string{}, "auth": nil, "ci": nil,
+		"module": "github.com/acme/orders", "name": nil, "location": nil, "dir": nil, "description": nil,
+		"db": nil, "with": []string{}, "auth": nil,
 	}
 	with := func(kv ...any) map[string]any {
 		m := map[string]any{}
@@ -108,19 +114,20 @@ func TestAskService(t *testing.T) {
 		}
 		return m
 	}
-	allAsked := []string{"module", "name", "dir", "description", "db", "with", "auth", "ci"}
+	allAsked := []string{"module", "name", "location", "dir", "description", "db", "with", "auth"}
 	tests := []struct {
 		name      string
 		flags     []string
 		answers   map[string]any
 		wantAsked []string
 		wantErr   string
+		setup     func(*testing.T)
 		check     func(*testing.T, serviceParams)
 	}{
 		{
 			name: "defaults", answers: base, wantAsked: allAsked,
 			check: func(t *testing.T, p serviceParams) {
-				if p.Name != "orders" || p.Dir != "orders" || p.DB != dbPostgres || p.Auth != authJWKS || p.CI != ciStandalone {
+				if p.Name != "orders" || p.Dir != "orders" || p.DB != dbPostgres || p.Auth != authJWKS || p.Description != "" {
 					t.Errorf("params = %+v", p)
 				}
 			},
@@ -128,7 +135,7 @@ func TestAskService(t *testing.T) {
 		{
 			name: "flags skip their questions", flags: []string{"-db", "mysql", "-auth", "introspection", "-name", "shop"},
 			answers:   base,
-			wantAsked: []string{"module", "dir", "description", "with", "ci"},
+			wantAsked: []string{"module", "location", "dir", "description", "with"},
 			check: func(t *testing.T, p serviceParams) {
 				if p.DB != dbMySQL || p.Auth != authIntrospection || p.Name != "shop" {
 					t.Errorf("params = %+v", p)
@@ -137,7 +144,7 @@ func TestAskService(t *testing.T) {
 		},
 		{
 			name: "pubsub asks for the broker", answers: with("with", []string{withPubSub}, "pubsub", brokerKafka),
-			wantAsked: []string{"module", "name", "dir", "description", "db", "with", "pubsub", "auth", "ci"},
+			wantAsked: []string{"module", "name", "location", "dir", "description", "db", "with", "pubsub", "auth"},
 			check: func(t *testing.T, p serviceParams) {
 				if p.Broker != brokerKafka {
 					t.Errorf("broker = %q", p.Broker)
@@ -154,11 +161,49 @@ func TestAskService(t *testing.T) {
 			},
 		},
 		{
-			name: "reusable CI asks for the workflow",
-			answers: with("ci", ciReusable, "ci-workflow",
-				"acme/ops/.github/workflows/go.yml@0123456789abcdef0123456789abcdef01234567"),
-			wantAsked: append(slices.Clone(allAsked), "ci-workflow"),
+			name: "the current directory skips the directory name", answers: with("location", locationHere),
+			wantAsked: []string{"module", "name", "location", "description", "db", "with", "auth"},
+			check: func(t *testing.T, p serviceParams) {
+				if p.Dir != "." {
+					t.Errorf("dir = %q, want .", p.Dir)
+				}
+			},
 		},
+		{
+			name: "a description is kept", answers: with("description", "Orders."), wantAsked: allAsked,
+			check: func(t *testing.T, p serviceParams) {
+				if p.Description != "Orders." {
+					t.Errorf("description = %q", p.Description)
+				}
+			},
+		},
+		{
+			name: "none means no features", answers: with("with", []string{withNone}), wantAsked: allAsked,
+			check: func(t *testing.T, p serviceParams) {
+				if len(p.With) != 0 {
+					t.Errorf("with = %v, want none", p.With)
+				}
+			},
+		},
+		{name: "none stands alone", answers: with("with", []string{withNone, withRedis}), wantErr: "None cannot be combined"},
+		{
+			name: "no authentication", answers: with("auth", authNone), wantAsked: allAsked,
+			check: func(t *testing.T, p serviceParams) {
+				if !p.NoAuth() {
+					t.Errorf("auth = %q, want none", p.Auth)
+				}
+			},
+		},
+		{
+			name: "the current directory must be empty", answers: with("location", locationHere),
+			setup: func(t *testing.T) {
+				if err := os.WriteFile("go.mod", []byte("module x\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErr: "it has go.mod",
+		},
+		{name: "unknown location", answers: with("location", "elsewhere"), wantErr: "not offered"},
 		{name: "outbox is not offered with mysql", answers: with("db", dbMySQL, "with", []string{withPubSub, withOutbox}), wantErr: "not offered"},
 		{name: "jobs is not offered without a database", answers: with("db", dbNone, "with", []string{withJobs}), wantErr: "not offered"},
 		{name: "outbox needs pubsub", answers: with("with", []string{withOutbox}), wantErr: "outbox needs pubsub"},
@@ -170,6 +215,9 @@ func TestAskService(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
+			if tt.setup != nil {
+				tt.setup(t)
+			}
 			p, err := parseServiceFlags(tt.flags, &bytes.Buffer{})
 			if err != nil {
 				t.Fatal(err)
@@ -201,18 +249,18 @@ func TestAskService(t *testing.T) {
 
 func TestAskMCP(t *testing.T) {
 	t.Chdir(t.TempDir())
-	p, err := parseMCPFlags([]string{"-ci", "standalone"}, &bytes.Buffer{})
+	p, err := parseMCPFlags(nil, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &scriptAsker{answers: map[string]any{"module": "github.com/acme/mcp-notes", "name": "notes", "dir": nil, "description": nil}}
+	a := &scriptAsker{answers: map[string]any{"module": "github.com/acme/mcp-notes", "name": "notes", "location": nil, "dir": nil, "description": nil}}
 	if err := askMCP(t.Context(), a, &p); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"module", "name", "dir", "description"}; !slices.Equal(a.asked, want) {
+	if want := []string{"module", "name", "location", "dir", "description"}; !slices.Equal(a.asked, want) {
 		t.Errorf("asked %v, want %v", a.asked, want)
 	}
-	if p.Name != "notes" || p.Dir != "mcp-notes" || p.Description != "An MCP server." {
+	if p.Name != "notes" || p.Dir != "mcp-notes" || p.Description != "" {
 		t.Errorf("params = %+v", p.projectParams)
 	}
 }
@@ -222,6 +270,13 @@ func TestValidateDir(t *testing.T) {
 	full := filepath.Join(dir, "full")
 	if err := scaffold.Write(full, scaffold.Files{"a": []byte("x")}); err != nil {
 		t.Fatal(err)
+	}
+	// A directory that only holds .git or IDE folders is usable.
+	gitOnly := filepath.Join(dir, "repo")
+	for _, name := range []string{".git", ".idea", ".vscode"} {
+		if err := os.MkdirAll(filepath.Join(gitOnly, name), 0o755); err != nil { //nolint:gosec // test temp dir
+			t.Fatal(err)
+		}
 	}
 	tests := []struct {
 		dir     string
@@ -233,6 +288,7 @@ func TestValidateDir(t *testing.T) {
 		{full, scaffold.ErrNotEmpty, "not empty"},
 		{filepath.Join(full, "a"), nil, "is a file"},
 		{" ", nil, "must not be empty"},
+		{gitOnly, nil, ""},
 		{filepath.Join(dir, "new") + " ", nil, "spaces at its start or end"},
 		{" " + filepath.Join(dir, "new"), nil, "spaces at its start or end"},
 	}
@@ -250,7 +306,7 @@ func TestValidateDir(t *testing.T) {
 // TestNewInteractive runs the commands with scripted answers: the last
 // question decides whether anything is written.
 func TestNewInteractive(t *testing.T) {
-	mcp := map[string]any{"module": "github.com/acme/mcp-x", "name": nil, "dir": nil, "description": nil, "ci": nil}
+	mcp := map[string]any{"module": "github.com/acme/mcp-x", "name": nil, "location": nil, "dir": nil, "description": nil}
 	tests := []struct {
 		name     string
 		args     []string
@@ -265,8 +321,8 @@ func TestNewInteractive(t *testing.T) {
 		{"yes skips the questions", []string{"new", "mcp", "-yes", "-module", "github.com/acme/mcp-x"}, nil, nil, nil, true},
 		{
 			"service dry run does not confirm",
-			[]string{"new", "service", "-dry-run", "-db", "none", "-ci", "standalone", "-auth", "jwks"},
-			map[string]any{"module": "github.com/acme/orders", "name": nil, "dir": nil, "description": nil, "with": []string{}},
+			[]string{"new", "service", "-dry-run", "-db", "none", "-auth", "jwks"},
+			map[string]any{"module": "github.com/acme/orders", "name": nil, "location": nil, "dir": nil, "description": nil, "with": []string{}},
 			nil, nil, false,
 		},
 	}

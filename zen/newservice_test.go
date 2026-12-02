@@ -15,41 +15,41 @@ import (
 
 var serviceGoldenCases = map[string]serviceParams{
 	"service-postgres": {
-		projectParams: projectParams{Module: "github.com/acme/orders", Description: "Order management.", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+		projectParams: projectParams{Module: "github.com/acme/orders", Description: "Order management.", KitchenVersion: defaultKitchenVersion},
 		DB:            dbPostgres,
 	},
 	"service-nodb": {
 		projectParams: projectParams{
-			Module: "example.com/team/edge-gateway", Name: "edge-gw", Description: "Edge gateway.",
-			CI: ciReusable, CIWorkflow: testWorkflow, KitchenVersion: defaultKitchenVersion,
+			Module: "example.com/team/edge-gateway", Name: "edge-gw", KitchenVersion: defaultKitchenVersion,
 		},
-		DB: dbNone,
+		DB:   dbNone,
+		Auth: authNone,
 	},
 	"service-events": {
-		projectParams: projectParams{Module: "github.com/acme/billing", Description: "Billing.", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+		projectParams: projectParams{Module: "github.com/acme/billing", Description: "Billing.", KitchenVersion: defaultKitchenVersion},
 		DB:            dbPostgres,
 		With:          []string{withLease, withPubSub, withOutbox},
 		Broker:        brokerGCP,
 	},
 	"service-kafka": {
-		projectParams: projectParams{Module: "github.com/acme/notify", Description: "Notifications.", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+		projectParams: projectParams{Module: "github.com/acme/notify", Description: "Notifications.", KitchenVersion: defaultKitchenVersion},
 		DB:            dbNone,
 		With:          []string{withPubSub},
 		Broker:        brokerKafka,
 	},
 	"service-jobs": {
-		projectParams: projectParams{Module: "github.com/acme/mailer", Description: "Mailer.", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+		projectParams: projectParams{Module: "github.com/acme/mailer", Description: "Mailer.", KitchenVersion: defaultKitchenVersion},
 		DB:            dbPostgres,
 		With:          []string{withJobs, withWebhooks},
 	},
 	"service-mysql": {
-		projectParams: projectParams{Module: "github.com/acme/shop", Description: "Shop.", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+		projectParams: projectParams{Module: "github.com/acme/shop", Description: "Shop.", KitchenVersion: defaultKitchenVersion},
 		DB:            dbMySQL,
 		With:          []string{withCache, withJobs, withWebhooks},
 		Auth:          authIntrospection,
 	},
 	"service-sqs": {
-		projectParams: projectParams{Module: "github.com/acme/catalog", Description: "Catalog.", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+		projectParams: projectParams{Module: "github.com/acme/catalog", Description: "Catalog.", KitchenVersion: defaultKitchenVersion},
 		DB:            dbPostgres,
 		With:          []string{withRedis, withPubSub},
 		Broker:        brokerSQS,
@@ -175,7 +175,7 @@ func TestGeneratedServiceBuilds(t *testing.T) {
 				goCmd("mod", "edit", "-replace", mod+"="+path)
 			}
 			var out bytes.Buffer
-			if err := generateService(t.Context(), dir, env, &out, &out); err != nil {
+			if err := generateService(t.Context(), dir, env, nil, &out, &out); err != nil {
 				skipOffline(t, out.Bytes())
 				t.Fatalf("generate: %v\n%s", err, out.String())
 			}
@@ -214,7 +214,7 @@ func skipOffline(t *testing.T, out []byte) {
 }
 
 func TestServiceValidate(t *testing.T) {
-	ok := serviceParams{projectParams: projectParams{Module: "github.com/acme/orders", CI: ciStandalone, KitchenVersion: "v0.1.0"}, DB: dbPostgres}
+	ok := serviceParams{projectParams: projectParams{Module: "github.com/acme/orders", KitchenVersion: "v0.1.0"}, DB: dbPostgres}
 	tests := []struct {
 		name   string
 		mutate func(*serviceParams)
@@ -225,11 +225,13 @@ func TestServiceValidate(t *testing.T) {
 		{"mysql", func(p *serviceParams) { p.DB = dbMySQL }, ""},
 		{"bad db", func(p *serviceParams) { p.DB = "sqlite" }, "-db"},
 		{"introspection", func(p *serviceParams) { p.Auth = authIntrospection }, ""},
+		{"no auth", func(p *serviceParams) { p.Auth = authNone }, ""},
 		{"bad auth", func(p *serviceParams) { p.Auth = "basic" }, "-auth"},
 		{"outbox on mysql", func(p *serviceParams) { p.DB, p.With = dbMySQL, []string{withPubSub, withOutbox} }, "-with outbox needs"},
 		{"missing module", func(p *serviceParams) { p.Module = "" }, "-module is required"},
 		{"bad name", func(p *serviceParams) { p.Name = "Orders" }, "-name"},
-		{"bad kitchen version", func(p *serviceParams) { p.KitchenVersion = "main" }, "-kitchen-version"},
+		{"bad kitchen version", func(p *serviceParams) { p.KitchenVersion = "not a ref" }, "-kitchen-version"},
+		{"kitchen branch", func(p *serviceParams) { p.KitchenVersion = "main" }, ""},
 		{"events", func(p *serviceParams) { p.With = []string{withPubSub, withOutbox, withLease} }, ""},
 		{"unknown feature", func(p *serviceParams) { p.With = []string{"sse"} }, "-with \"sse\""},
 		{"outbox without pubsub", func(p *serviceParams) { p.With = []string{withOutbox} }, "-with outbox needs"},
@@ -242,9 +244,6 @@ func TestServiceValidate(t *testing.T) {
 		{"webhooks without jobs", func(p *serviceParams) { p.With = []string{withWebhooks} }, "-with webhooks needs -with jobs"},
 		{"bad broker", func(p *serviceParams) { p.With, p.Broker = []string{withPubSub}, "nats" }, "-pubsub"},
 		{"broker without pubsub", func(p *serviceParams) { p.Broker, p.brokerSet = brokerKafka, true }, "-pubsub needs"},
-		{"reusable with tag", func(p *serviceParams) {
-			p.CI, p.CIWorkflow = ciReusable, "acme/wf/.github/workflows/go.yml@v1"
-		}, "40-char commit SHA"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -314,12 +313,9 @@ func TestServiceFeatureMatrix(t *testing.T) {
 				}
 			}
 			for _, broker := range []string{brokerGCP, brokerKafka, brokerSQS} {
-				auth := authJWKS
-				if mask%2 == 1 {
-					auth = authIntrospection
-				}
+				auth := []string{authJWKS, authIntrospection, authNone}[mask%3]
 				p := serviceParams{
-					projectParams: projectParams{Module: "example.com/x/svc", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+					projectParams: projectParams{Module: "example.com/x/svc", KitchenVersion: defaultKitchenVersion},
 					DB:            db, With: with, Broker: broker, Auth: auth,
 				}
 				p.applyDefaults()
@@ -371,7 +367,7 @@ func TestJobsMigrationNumber(t *testing.T) {
 		{[]string{withJobs, withPubSub, withOutbox}, "migrations/00003_create_jobs.sql"},
 	} {
 		p := serviceParams{
-			projectParams: projectParams{Module: "example.com/x/svc", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+			projectParams: projectParams{Module: "example.com/x/svc", KitchenVersion: defaultKitchenVersion},
 			DB:            dbPostgres, With: tt.with,
 		}
 		files := renderSvc(t, p)

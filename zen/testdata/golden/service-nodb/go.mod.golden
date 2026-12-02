@@ -13,7 +13,6 @@ require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2
 	github.com/caarlos0/env/v11 v11.4.2
 	github.com/dungnh3/kitchen v0.1.0
-	github.com/dungnh3/kitchen/auth v0.1.0
 	github.com/dungnh3/kitchen/otelx/prometheus v0.1.0
 	github.com/dungnh3/kitchen/otelx/sdk v0.1.0
 	github.com/google/uuid v1.6.0

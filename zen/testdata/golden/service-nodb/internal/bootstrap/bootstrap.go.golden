@@ -1,14 +1,12 @@
 // Package bootstrap wires the service together: telemetry, errors,
-// authentication, rate limits and the gRPC + REST server.
+// rate limits and the gRPC + REST server.
 package bootstrap
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
-	"github.com/dungnh3/kitchen/auth"
 	xcontext "github.com/dungnh3/kitchen/context"
 	"github.com/dungnh3/kitchen/errs"
 	"github.com/dungnh3/kitchen/i18n"
@@ -27,16 +25,15 @@ import (
 // Name is the service name reported in telemetry.
 const Name = "edge-gw"
 
-// publicMethods skip authentication and rate limits: the gRPC health
+// publicMethods skip rate limits: the gRPC health
 // service, used by load balancers and Kubernetes probes. The HTTP probes
 // /livez and /readyz are always public.
 var publicMethods = []string{"/grpc.health.v1.Health/"}
 
 // webhookRoutes are the plain HTTP routes of received webhooks. They
-// authenticate the sender by signature instead of a bearer token, so the
-// authenticator lets them through; rate limits still apply. "zen add
+// authenticate the sender by signature; rate limits still apply. "zen add
 // webhook" adds its route above "zen:webhook-routes".
-var webhookRoutes = []string{
+var webhookRoutes = []string{ //nolint:unused // only the authenticator reads it; "zen add webhook" fills it
 	// zen:webhook-routes
 }
 
@@ -122,47 +119,11 @@ func Run(ctx context.Context, cfg config.Config, logger *log.Logger, version str
 		serverOpts = append(serverOpts, server.WithReflection())
 	}
 
-	if cfg.Auth.Disabled {
-		logger.WarnContext(ctx, "authentication is disabled (AUTH_DISABLED=true): every caller is anonymous")
-	} else {
-		authn, closeAuth, err := newAuthenticator(ctx, cfg.Auth, errh, logger, d)
-		if err != nil {
-			return err
-		}
-		defer func() { err = errors.Join(err, closeAuth(context.WithoutCancel(ctx))) }()
-		serverOpts = append(serverOpts, server.WithAuth(authn), server.WithUserIDFrom(auth.SubjectFromContext))
-	}
+	// The service has no authentication: every caller is anonymous.
 
 	srv, err := server.New(append(serverOpts, o.server...)...)
 	if err != nil {
 		return err
 	}
 	return srv.Run(ctx)
-}
-
-// newAuthenticator verifies JWTs with the issuer's JWKS. It fails if the key
-// set cannot be fetched, so a misconfigured service never starts.
-func newAuthenticator(ctx context.Context, cfg config.Auth, errh *errs.Handler, logger *log.Logger, d *deps) (*auth.Authenticator, func(context.Context) error, error) {
-	jwks, err := auth.NewJWKS(ctx, auth.JWKSConfig{
-		Issuer:   cfg.Issuer,
-		Audience: cfg.Audience,
-		URL:      cfg.JWKSURL,
-		Types:    cfg.TokenTypes,
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("auth: %w", err)
-	}
-	authn, err := auth.New(auth.Config{
-		Verifiers:     []auth.Verifier{jwks},
-		Audience:      cfg.Audience,
-		Public:        slices.Concat(publicMethods, webhookRoutes),
-		WriteError:    errh.WriteHTTP,
-		Logger:        logger,
-		MeterProvider: d.tel.MeterProvider(),
-	})
-	if err != nil {
-		_ = jwks.Close(ctx)
-		return nil, nil, fmt.Errorf("auth: %w", err)
-	}
-	return authn, jwks.Close, nil
 }

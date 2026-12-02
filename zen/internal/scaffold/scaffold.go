@@ -35,6 +35,29 @@ var ErrNotEmpty = errors.New("scaffold: target directory is not empty")
 
 const tmplSuffix = ".tmpl"
 
+// ignored lists the entries that do not make a directory occupied: the .git
+// of a repository that was just created, the folders an IDE adds when it
+// opens a directory, and the macOS Finder file. None of them is ever a
+// file of a generated project, so [Write] cannot overwrite one.
+var ignored = []string{".git", ".idea", ".vscode", ".DS_Store"}
+
+// Ignored reports whether an entry called name does not count as content of
+// the target directory.
+func Ignored(name string) bool { return slices.Contains(ignored, name) }
+
+// Occupied reports whether entries hold anything that [Write] must not mix
+// with a new project. The [Ignored] entries do not count, so a project can be
+// generated into the directory of a repository that was just created, or
+// into a folder that an IDE has just opened.
+func Occupied(entries []os.DirEntry) bool {
+	for _, e := range entries {
+		if !Ignored(e.Name()) {
+			return true
+		}
+	}
+	return false
+}
+
 // Render executes every file under root in fsys with data.
 func Render(fsys fs.FS, root string, data any) (Files, error) {
 	out := Files{}
@@ -75,8 +98,8 @@ func Render(fsys fs.FS, root string, data any) (Files, error) {
 }
 
 // Write creates dir (and parents) and writes files into it. It refuses to
-// write into a directory that already has entries, so it never overwrites
-// existing work. All writes go through an [os.Root], so a file path cannot
+// write into a directory that already has entries other than the [Ignored] ones, so it
+// never overwrites existing work. All writes go through an [os.Root], so a file path cannot
 // escape dir.
 func Write(dir string, files Files) error {
 	// Generated sources are ordinary project files: world-readable like git checkouts.
@@ -87,7 +110,7 @@ func Write(dir string, files Files) error {
 	if err != nil {
 		return err
 	}
-	if len(entries) > 0 {
+	if Occupied(entries) {
 		return fmt.Errorf("%w: %s", ErrNotEmpty, dir)
 	}
 	root, err := os.OpenRoot(dir)

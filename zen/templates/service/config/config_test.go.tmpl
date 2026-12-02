@@ -76,7 +76,9 @@ func TestLoadErrors(t *testing.T) {
 }
 
 func TestValidateServer(t *testing.T) {
-{%- if .Introspection %}
+{%- if .NoAuth %}
+	valid := []string{}
+{%- else if .Introspection %}
 	valid := []string{
 		"AUTH_INTROSPECTION_URL", "https://idp.example.com/oauth2/introspect",
 		"AUTH_CLIENT_ID", "{% .Name %}", "AUTH_CLIENT_SECRET", "secret", "AUTH_AUDIENCE", "{% .Name %}",
@@ -93,7 +95,9 @@ func TestValidateServer(t *testing.T) {
 		kv   []string
 		want string // "" means valid
 	}{
-{%- if .Introspection %}
+{%- if .NoAuth %}
+		{"valid", with(), ""},
+{%- else if .Introspection %}
 		{"auth required by default", nil, "AUTH_INTROSPECTION_URL"},
 		{"introspection ok", valid, ""},
 		{"audience required", with("AUTH_AUDIENCE", ""), "AUTH_AUDIENCE"},
@@ -110,8 +114,10 @@ func TestValidateServer(t *testing.T) {
 		{"https jwks", with("AUTH_JWKS_URL", "http://issuer.example.com/jwks"), "AUTH_JWKS_URL"},
 		{"http localhost jwks", with("AUTH_JWKS_URL", "http://localhost:8081/jwks"), ""},
 {%- end %}
+{%- if not .NoAuth %}
 		{"disabled in development", []string{"AUTH_DISABLED", "true"}, ""},
 		{"disabled in production", []string{"AUTH_DISABLED", "true", "APP_ENV", EnvProduction}, "not allowed"},
+{%- end %}
 {%- if .Redis %}
 		{"redis required", with("REDIS_ADDRS", ""), "REDIS_ADDRS"},
 {%- end %}

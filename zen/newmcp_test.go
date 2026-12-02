@@ -24,17 +24,14 @@ func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
 }
 
-const testWorkflow = "acme/devops-workflows/.github/workflows/go.yml@0123456789abcdef0123456789abcdef01234567"
-
 var goldenCases = map[string]mcpParams{
-	"standalone": {
-		projectParams: projectParams{Module: "github.com/acme/mcp-notes", Description: "Notes tools.", CI: ciStandalone, KitchenVersion: defaultKitchenVersion},
+	"default": {
+		projectParams: projectParams{Module: "github.com/acme/mcp-notes", Description: "Notes tools.", KitchenVersion: defaultKitchenVersion},
 		MCPKitVersion: defaultMCPKitVersion,
 	},
-	"reusable": {
+	"named": {
 		projectParams: projectParams{
-			Module: "example.com/team/mcp-tickets", Name: "tickets", Description: "Ticket tools.",
-			CI: ciReusable, CIWorkflow: testWorkflow, KitchenVersion: defaultKitchenVersion,
+			Module: "example.com/team/mcp-tickets", Name: "tickets", KitchenVersion: defaultKitchenVersion,
 		},
 		MCPKitVersion: defaultMCPKitVersion,
 	},
@@ -180,7 +177,7 @@ func TestGeneratedProjectBuilds(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	ok := mcpParams{projectParams: projectParams{Module: "github.com/acme/mcp-x", CI: ciStandalone, KitchenVersion: "v0.1.0"}, MCPKitVersion: "v0.1.0"}
+	ok := mcpParams{projectParams: projectParams{Module: "github.com/acme/mcp-x", KitchenVersion: "v0.1.0"}, MCPKitVersion: "v0.1.0"}
 	tests := []struct {
 		name   string
 		mutate func(*mcpParams)
@@ -191,13 +188,8 @@ func TestValidate(t *testing.T) {
 		{"bad module", func(p *mcpParams) { p.Module = "Github.com/ACME/x y" }, "-module"},
 		{"bad name", func(p *mcpParams) { p.Name = "Bad_Name" }, "-name"},
 		{"multi-line description", func(p *mcpParams) { p.Description = "a\nb" }, "one line"},
-		{"bad ci", func(p *mcpParams) { p.CI = "jenkins" }, "-ci"},
-		{"workflow without reusable", func(p *mcpParams) { p.CIWorkflow = testWorkflow }, "requires -ci=reusable"},
-		{"reusable with tag", func(p *mcpParams) {
-			p.CI, p.CIWorkflow = ciReusable, "acme/wf/.github/workflows/go.yml@master"
-		}, "40-char commit SHA"},
-		{"reusable ok", func(p *mcpParams) { p.CI, p.CIWorkflow = ciReusable, testWorkflow }, ""},
-		{"bad version", func(p *mcpParams) { p.MCPKitVersion = "latest" }, "-mcpkit-version"},
+		{"bad version", func(p *mcpParams) { p.MCPKitVersion = "not a ref" }, "-mcpkit-version"},
+		{"mcpkit branch", func(p *mcpParams) { p.MCPKitVersion = "main" }, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,5 +246,41 @@ func TestParseHelp(t *testing.T) {
 	var out bytes.Buffer
 	if _, err := parseMCPFlags([]string{"-h"}, &out); !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestNewInCurrentDirectory: -dir . puts the project straight into the
+// current directory, which may already hold the .git of a new repository or the folders
+// of an IDE.
+func TestNewInCurrentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{".git", ".idea"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil { //nolint:gosec // test temp dir
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".DS_Store"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	var out bytes.Buffer
+	if err := newMCP(t.Context(), []string{"-yes", "-module", "github.com/acme/mcp-x", "-dir", "."}, nil, &out, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	for _, rel := range []string{"go.mod", "cmd", "internal", "config"} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			t.Errorf("%s: %v", rel, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "mcp-x")); err == nil {
+		t.Error("the project was generated under a folder of its own")
+	}
+	if strings.Contains(out.String(), "cd ") {
+		t.Errorf("next steps tell the user to cd:\n%s", out.String())
+	}
+	// A second run finds the project and refuses to mix with it.
+	err := newMCP(t.Context(), []string{"-yes", "-module", "github.com/acme/mcp-x", "-dir", "."}, nil, &out, &out)
+	if !errors.Is(err, scaffold.ErrNotEmpty) {
+		t.Errorf("second run = %v, want ErrNotEmpty", err)
 	}
 }

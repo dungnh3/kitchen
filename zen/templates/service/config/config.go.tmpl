@@ -4,7 +4,9 @@ package config
 import (
 	"errors"
 	"fmt"
+{%- if not .NoAuth %}
 	"net/url"
+{%- end %}
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -12,7 +14,7 @@ import (
 )
 
 // EnvProduction is the APP_ENV value of production deployments. Unsafe
-// settings such as AUTH_DISABLED are refused there.
+// settings{% if not .NoAuth %} such as AUTH_DISABLED{% end %} are refused there.
 const EnvProduction = "production"
 
 // Config is the service configuration. Logging is configured separately by
@@ -60,7 +62,9 @@ type Config struct {
 {%- if .Webhooks %}
 	WebhookDelivery WebhookDelivery `envPrefix:"WEBHOOK_DELIVERY_"`
 {%- end %}
+{%- if not .NoAuth %}
 	Auth      Auth      `envPrefix:"AUTH_"`
+{%- end %}
 	RateLimit RateLimit `envPrefix:"RATE_LIMIT_"`
 	Clients   Clients
 	Webhooks  Webhooks
@@ -297,7 +301,8 @@ func (s Subscription) Validate(prefix string) error {
 }
 
 {% end -%}
-{%- if .Introspection %}
+{%- if .NoAuth %}
+{%- else if .Introspection %}
 // Auth configures bearer-token authentication. Every method, except the
 // health service, needs an opaque token that the authorization server's
 // RFC 7662 introspection endpoint reports active for Audience.
@@ -379,7 +384,11 @@ func (c Config) validate() error {
 // ValidateServer checks the settings needed to serve requests. It is not
 // part of Load so that commands such as "migrate" run without them.
 func (c Config) ValidateServer() error {
+{%- if .NoAuth %}
+	return errors.Join(c.validateDeps(), c.validateWebhooks())
+{%- else %}
 	return errors.Join(c.validateAuth(), c.validateDeps(), c.validateWebhooks())
+{%- end %}
 }
 
 // validateWebhooks checks the webhooks the server receives.
@@ -452,6 +461,7 @@ func (c Config) validateDeps() error {
 	return errors.Join(errs...)
 }
 
+{%- if not .NoAuth %}
 func (c Config) validateAuth() error {
 	a := c.Auth
 	if a.Disabled {
@@ -497,3 +507,4 @@ func secureURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))
 }
+{%- end %}

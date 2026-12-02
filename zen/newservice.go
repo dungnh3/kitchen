@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -76,6 +77,9 @@ const (
 const (
 	authJWKS          = "jwks"
 	authIntrospection = "introspection"
+	// authNone generates a service without authentication: every caller is
+	// anonymous. It is never the default.
+	authNone = "none"
 )
 
 // Optional features (-with). Each one wires one canonical kitchen package.
@@ -166,6 +170,12 @@ func (p serviceParams) Cache() bool { return p.Has(withCache) }
 // introspection instead of JWKS.
 func (p serviceParams) Introspection() bool { return p.Auth == authIntrospection }
 
+// JWKS reports whether tokens are JWTs checked against the issuer's JWKS.
+func (p serviceParams) JWKS() bool { return p.Auth == authJWKS }
+
+// NoAuth reports whether the service has no authentication at all.
+func (p serviceParams) NoAuth() bool { return p.Auth == authNone }
+
 // Has reports whether feature f is enabled.
 func (p serviceParams) Has(f string) bool { return slices.Contains(p.With, f) }
 
@@ -235,10 +245,9 @@ type serviceTemplateData struct {
 	RuntimeImage  string
 	PostgresImage string
 	Images        any
-	// CLIVersion is the zen version that CI and "make check" run.
+	// CLIVersion is the zen version that "make check" runs.
 	CLIVersion          string
 	GolangciLintVersion string
-	Actions             actionPins
 }
 
 // newService runs "zen new service". ask is nil without a terminal; with
@@ -263,7 +272,7 @@ func newService(ctx context.Context, args []string, ask asker, stdout, stderr io
 			return err
 		}
 	}
-	files, err := renderService(p)
+	files, get, err := renderServiceRefs(p)
 	if err != nil {
 		return err
 	}
@@ -283,28 +292,37 @@ func newService(ctx context.Context, args []string, ask asker, stdout, stderr io
 	}
 	_, _ = fmt.Fprintf(stdout, "Created %s (%d files).\n", p.Dir, len(files))
 	manual := "  go mod tidy -e\n  make generate\n  go mod tidy\n"
+	if len(get) > 0 {
+		manual = "  " + goGet(get) + "\n" + manual
+	}
 	if p.NoGenerate {
-		_, _ = fmt.Fprintf(stdout, "\nNext steps:\n  cd %s\n%s  make test\n  make run\n", p.Dir, manual)
+		_, _ = fmt.Fprintf(stdout, "\nNext steps:\n%s%s  make test\n  make run\n", cdStep(p.Dir), manual)
 		return nil
 	}
 	_, _ = fmt.Fprintln(stdout, "Generating code (this downloads modules and buf on the first run)...")
-	if err := generateService(ctx, p.Dir, nil, stdout, stderr); err != nil {
-		return fmt.Errorf("%w\nThe project is in %s; finish it by hand:\n  cd %s\n%s", err, p.Dir, p.Dir, manual)
+	if err := generateService(ctx, p.Dir, nil, get, stdout, stderr); err != nil {
+		return fmt.Errorf("%w\nThe project is in %s; finish it by hand:\n%s%s", err, p.Dir, cdStep(p.Dir), manual)
 	}
-	_, _ = fmt.Fprintf(stdout, "\nNext steps:\n  cd %s\n  make test\n  make run\n", p.Dir)
+	_, _ = fmt.Fprintf(stdout, "\nNext steps:\n%s  make test\n  make run\n", cdStep(p.Dir))
 	return nil
 }
 
 // generateService resolves the modules, runs buf and tidies go.mod in dir.
-// env, when non-nil, replaces the environment of the commands. The sqlc
+// get, when not empty, lists the module@ref arguments of a first "go get":
+// the kitchen modules that point at a branch or a commit. env, when non-nil,
+// replaces the environment of the commands. The sqlc
 // output ships pre-generated, so sqlc (which needs cgo) is not run here.
-func generateService(ctx context.Context, dir string, env []string, stdout, stderr io.Writer) error {
-	steps := [][]string{
+func generateService(ctx context.Context, dir string, env []string, get []string, stdout, stderr io.Writer) error {
+	var steps [][]string
+	if len(get) > 0 {
+		steps = append(steps, append([]string{"go", "get"}, get...))
+	}
+	steps = append(steps, [][]string{
 		// -e: the packages under pb/ do not exist yet.
 		{"go", "mod", "tidy", "-e"},
 		{"go", "run", "github.com/bufbuild/buf/cmd/buf@" + serviceVersions.Buf, "generate"},
 		{"go", "mod", "tidy"},
-	}
+	}...)
 	for _, s := range steps {
 		_, _ = fmt.Fprintf(stdout, "  %s\n", strings.Join(s, " "))
 		cmd := exec.CommandContext(ctx, s[0], s[1:]...) //nolint:gosec // fixed commands
@@ -324,7 +342,7 @@ func parseServiceFlags(args []string, stderr io.Writer) (serviceParams, error) {
 	fs.SetOutput(stderr)
 	p.addFlags(fs, "github.com/acme/orders", "service name, used for the proto package and telemetry")
 	fs.StringVar(&p.DB, "db", dbPostgres, `database: "postgres" (pgx), "mysql" (database/sql), both with sqlc and goose migrations, or "none"`)
-	fs.StringVar(&p.Auth, "auth", authJWKS, `token verification: "jwks" (JWTs) or "introspection" (RFC 7662, opaque tokens)`)
+	fs.StringVar(&p.Auth, "auth", authJWKS, `token verification: "jwks" (JWTs), "introspection" (RFC 7662, opaque tokens) or "none" (no authentication: every caller is anonymous)`)
 	fs.BoolVar(&p.NoGenerate, "no-generate", false, "do not run go mod tidy and buf generate after writing the project")
 	fs.BoolVar(&p.DryRun, "dry-run", false, "list the files that would be generated; write nothing")
 	fs.Func("with", "comma-separated optional features: "+featureNames(), func(v string) error {
@@ -353,7 +371,7 @@ func featureNames() string {
 }
 
 func (p *serviceParams) applyDefaults() {
-	p.projectParams.applyDefaults("A gRPC and REST service.")
+	p.projectParams.applyDefaults()
 	// A lease and the cache live in Redis.
 	if (p.Lease() || p.Cache()) && !p.Redis() {
 		p.With = append(p.With, withRedis)
@@ -376,9 +394,9 @@ func (p *serviceParams) validate() error {
 		errs = append(errs, fmt.Errorf("-db %q: want %q, %q or %q", p.DB, dbPostgres, dbMySQL, dbNone))
 	}
 	switch p.Auth {
-	case authJWKS, authIntrospection:
+	case authJWKS, authIntrospection, authNone:
 	default:
-		errs = append(errs, fmt.Errorf("-auth %q: want %q or %q", p.Auth, authJWKS, authIntrospection))
+		errs = append(errs, fmt.Errorf("-auth %q: want %q, %q or %q", p.Auth, authJWKS, authIntrospection, authNone))
 	}
 	for _, f := range p.With {
 		if !slices.ContainsFunc(features, func(x struct{ name, desc string }) bool { return x.name == f }) {
@@ -441,20 +459,29 @@ func keepFile(p serviceParams, rel string) bool {
 }
 
 func renderService(p serviceParams) (scaffold.Files, error) {
+	files, _, err := renderServiceRefs(p)
+	return files, err
+}
+
+// renderServiceRefs renders the project. The kitchen requirements whose
+// version is a branch or a commit are left out of go.mod and returned as "go
+// get" arguments.
+func renderServiceRefs(p serviceParams) (scaffold.Files, []string, error) {
+	tp := p
+	tp.KitchenVersion = releaseOr(p.KitchenVersion)
 	files, err := scaffold.Render(templatesFS, "templates/service", serviceTemplateData{
-		serviceParams:       p,
+		serviceParams:       tp,
 		Versions:            serviceVersions,
 		GoDirective:         goDirective,
 		GoImage:             goImage,
 		RuntimeImage:        runtimeImage,
 		PostgresImage:       localImages.Postgres,
 		Images:              localImages,
-		CLIVersion:          pinnedCLIVersion(),
+		CLIVersion:          pinnedCLIVersion(p.KitchenVersion),
 		GolangciLintVersion: golangciLintVersion,
-		Actions:             actions,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := scaffold.Files{}
 	for rel, b := range files {
@@ -478,30 +505,34 @@ func renderService(p serviceParams) (scaffold.Files, error) {
 	// The example domain.
 	item, err := newEntity("item", "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dom, ports, err := renderDomain(p, item, "00001", true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for rel, b := range dom {
 		out[rel] = b
 	}
 	if out["internal/usecases/ports.go"], err = insertBefore(out["internal/usecases/ports.go"], "zen:ports", ports); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := addManaged(out, p); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	get, err := floatKitchen(out, p.Module, func(string) string { return p.KitchenVersion })
+	return out, get, err
 }
 
 // pinnedCLIVersion is the zen version that generated projects run for
-// "zen check": this CLI's when it is a release, else the default
-// library version.
-func pinnedCLIVersion() string {
+// "zen check": this CLI's when it is a release, else the kitchen version of
+// the project (a release, or the branch it follows).
+func pinnedCLIVersion(kitchenVersion string) string {
 	if v := cliVersion(); semverRE.MatchString(v) {
 		return v
+	}
+	if kitchenVersion != "" {
+		return kitchenVersion
 	}
 	return defaultKitchenVersion
 }
@@ -519,7 +550,7 @@ func matchesAny(rel string, patterns []string) bool {
 // question that depends on an earlier answer is asked only when it applies,
 // and the features list offers only what the chosen database supports.
 func askService(ctx context.Context, a asker, p *serviceParams) error {
-	if err := p.askProject(ctx, a, "github.com/acme/orders", "Service name", "A gRPC and REST service."); err != nil {
+	if err := p.askProject(ctx, a, "github.com/acme/orders", "Service name"); err != nil {
 		return err
 	}
 	if !p.set["db"] {
@@ -534,12 +565,13 @@ func askService(ctx context.Context, a asker, p *serviceParams) error {
 	if !p.set["with"] {
 		if err := a.chooseMany(ctx, question{
 			id: "with", title: "Optional features",
-			help:         "Each one wires a kitchen package. Space toggles, enter confirms.",
-			options:      featureOptions(p.DB),
-			validateMany: validateFeatures,
+			help:         "Each one wires a kitchen package. Space toggles, enter confirms. Pick None, or nothing, for no features.",
+			options:      append([]option{{"None: no optional features", withNone}}, featureOptions(p.DB)...),
+			validateMany: validateFeatureAnswer,
 		}, &p.With); err != nil {
 			return err
 		}
+		p.With = slices.DeleteFunc(p.With, func(f string) bool { return f == withNone })
 		if (slices.Contains(p.With, withLease) || slices.Contains(p.With, withCache)) && !slices.Contains(p.With, withRedis) {
 			p.With = append(p.With, withRedis)
 			a.note("redis added: lease and cache keep their state in Redis")
@@ -558,11 +590,37 @@ func askService(ctx context.Context, a asker, p *serviceParams) error {
 		if err := a.choose(ctx, question{id: "auth", title: "Token verification", options: []option{
 			{"JWTs checked against the issuer's JWKS", authJWKS},
 			{"Opaque tokens through RFC 7662 introspection", authIntrospection},
+			{"None: no authentication, every caller is anonymous", authNone},
 		}}, &p.Auth); err != nil {
 			return err
 		}
 	}
-	return p.askCI(ctx, a)
+	return nil
+}
+
+// withNone is the survey's "no optional features" entry; it is never a
+// feature of its own.
+const withNone = "none"
+
+// validateFeatureAnswer checks the answer of the features question: None
+// stands alone, and the others must fit together.
+func validateFeatureAnswer(with []string) error {
+	if slices.Contains(with, withNone) {
+		if len(with) > 1 {
+			return errors.New("None cannot be combined with other features")
+		}
+		return nil
+	}
+	return validateFeatures(with)
+}
+
+// cdStep is the "cd" line of the next steps; there is none when the project
+// was generated into the current directory.
+func cdStep(dir string) string {
+	if filepath.Clean(dir) == "." {
+		return ""
+	}
+	return fmt.Sprintf("  cd %s\n", dir)
 }
 
 // featureOptions lists the features the database supports: outbox needs

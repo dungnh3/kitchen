@@ -1,7 +1,5 @@
 # tickets
 
-Ticket tools.
-
 An MCP server built with [mcpkit](https://pkg.go.dev/github.com/dungnh3/kitchen/mcpkit)
 on the official MCP Go SDK. It speaks Streamable HTTP (stateless) and stdio.
 Over HTTP it runs on kitchen's [server](https://pkg.go.dev/github.com/dungnh3/kitchen/server):

@@ -1,5 +1,5 @@
 // Package bootstrap wires the service together: telemetry, {% if .SQL %}database, {% end %}errors,
-// authentication, rate limits and the gRPC + REST server{% if .Worker %}, and the
+// {% if not .NoAuth %}authentication, {% end %}rate limits and the gRPC + REST server{% if .Worker %}, and the
 // worker{% end %}.
 package bootstrap
 
@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+{%- if not .NoAuth %}
 	"slices"
+{%- end %}
 
-	"github.com/dungnh3/kitchen/auth"
-	xcontext "github.com/dungnh3/kitchen/context"
+{% if not .NoAuth %}	"github.com/dungnh3/kitchen/auth"
+{% end %}	xcontext "github.com/dungnh3/kitchen/context"
 	"github.com/dungnh3/kitchen/errs"
 	"github.com/dungnh3/kitchen/i18n"
 	"github.com/dungnh3/kitchen/log"
@@ -44,16 +46,17 @@ import (
 // Name is the service name reported in telemetry.
 const Name = "{% .Name %}"
 
-// publicMethods skip authentication and rate limits: the gRPC health
+// publicMethods skip {% if not .NoAuth %}authentication and {% end %}rate limits: the gRPC health
 // service, used by load balancers and Kubernetes probes. The HTTP probes
 // /livez and /readyz are always public.
 var publicMethods = []string{"/grpc.health.v1.Health/"}
 
 // webhookRoutes are the plain HTTP routes of received webhooks. They
-// authenticate the sender by signature instead of a bearer token, so the
-// authenticator lets them through; rate limits still apply. "zen add
+// authenticate the sender by signature{% if not .NoAuth %} instead of a bearer token, so the
+// authenticator lets them through{% end %}; rate limits still apply. "zen add
 // webhook" adds its route above "zen:webhook-routes".
-var webhookRoutes = []string{
+var webhookRoutes = []string{ {%- if .NoAuth %} //nolint:unused // only the authenticator reads it; "zen add webhook" fills it
+{%- end %}
 	// zen:webhook-routes
 }
 
@@ -184,6 +187,11 @@ func Run(ctx context.Context, cfg config.Config, logger *log.Logger, version str
 		serverOpts = append(serverOpts, server.WithReflection())
 	}
 
+{%- if .NoAuth %}
+
+	// The service has no authentication: every caller is anonymous.
+{%- else %}
+
 	if cfg.Auth.Disabled {
 		logger.WarnContext(ctx, "authentication is disabled (AUTH_DISABLED=true): every caller is anonymous")
 	} else {
@@ -194,6 +202,7 @@ func Run(ctx context.Context, cfg config.Config, logger *log.Logger, version str
 		defer func() { err = errors.Join(err, closeAuth(context.WithoutCancel(ctx))) }()
 		serverOpts = append(serverOpts, server.WithAuth(authn), server.WithUserIDFrom(auth.SubjectFromContext))
 	}
+{%- end %}
 
 	srv, err := server.New(append(serverOpts, o.server...)...)
 	if err != nil {
@@ -202,7 +211,8 @@ func Run(ctx context.Context, cfg config.Config, logger *log.Logger, version str
 	return srv.Run(ctx)
 }
 
-{%- if .Introspection %}
+{%- if .NoAuth %}
+{%- else if .Introspection %}
 // newAuthenticator verifies opaque tokens with RFC 7662 introspection. The
 // answers are cached{% if .Redis %} and shared by the instances through Redis{% else %} in process{% end %} for at
 // most 30s, so a revoked token stops working within that time. JWTs are

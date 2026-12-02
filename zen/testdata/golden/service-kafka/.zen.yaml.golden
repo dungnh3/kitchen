@@ -11,11 +11,9 @@ answers:
   auth: jwks
   with: [pubsub]
   pubsub: kafka
-  ci: standalone
   kitchen_version: v0.1.0
 managed:
   .dockerignore: sha256:37f8ea97d732a2a60bd118fa1d0e8368cc78c9c0899fd675bcae81d26e3ad0cf
-  .github/workflows/ci.yml: sha256:b4f8ae615ac2840fff364665cae504ec05cdc348fe4798e4a2acb7ecd519e252
   .golangci.yml: sha256:86f2dd3d30333666b3fbe404d627b2fc89dc7b04bb9216126bfd3d3002f98b0e
   Dockerfile: sha256:2cd0371f01883b1e1bc937c4c6cf1e7b7717fb609f53da51e7ef05afba094802
   buf.gen.yaml: sha256:95ad1917671c1f240ea05c0ad709211d5c568eefbd8aa08a9c222dda32f7cba6

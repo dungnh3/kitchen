@@ -16,8 +16,8 @@ DB_URL ?= postgres://app:app@localhost:5432/app?sslmode=disable
 
 DB_URL ?= app:app@tcp(localhost:3306)/app?tls=false
 {%- end %}
-# Local runs: no auth, readable logs{% if .Compose %}, the dependencies of compose.yaml{% end %}.
-LOCAL_ENV := AUTH_DISABLED=true LOG_FORMAT=text{% if .SQL %} DB_URL="$(DB_URL)"{% end %}
+# Local runs: {% if not .NoAuth %}no auth, {% end %}readable logs{% if .Compose %}, the dependencies of compose.yaml{% end %}.
+LOCAL_ENV := {% if not .NoAuth %}AUTH_DISABLED=true {% end %}LOG_FORMAT=text{% if .SQL %} DB_URL="$(DB_URL)"{% end %}
 {%- if .Redis %}
 LOCAL_ENV += REDIS_ADDRS=localhost:6379 REDIS_TLS=false
 {%- end %}

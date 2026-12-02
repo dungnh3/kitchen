@@ -10,11 +10,9 @@ answers:
   db: postgres
   auth: jwks
   with: []
-  ci: standalone
   kitchen_version: v0.1.0
 managed:
   .dockerignore: sha256:37f8ea97d732a2a60bd118fa1d0e8368cc78c9c0899fd675bcae81d26e3ad0cf
-  .github/workflows/ci.yml: sha256:08fa47c7c2b67d68f568dc48a58f4669152d22cac2b3faa8b1819dbb4cdadb84
   .golangci.yml: sha256:8331c5632d4c10445f9960d6dcdee405a7e74c1a88c8728e8c547ab79c3c007a
   Dockerfile: sha256:2cd0371f01883b1e1bc937c4c6cf1e7b7717fb609f53da51e7ef05afba094802
   buf.gen.yaml: sha256:38400620fcfaa3285f8487730da3ee6d055f5fbd8886913ce5ef9737bd81ebc4
