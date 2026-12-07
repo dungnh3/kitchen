@@ -1,0 +1,5 @@
+syntax = "proto3";
+
+package mailer.v1;
+
+// The resources of mailer, shared by the messages of both services.

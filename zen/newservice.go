@@ -20,41 +20,37 @@ import (
 // (go test ./... -update) and keep the library versions in line with the
 // kitchen modules, so "go mod tidy" does not have to move them.
 var serviceVersions = struct {
-	Buf, Sqlc                                string
+	Buf, Goose, Mockery                      string
 	Protobuf, GRPC, ProtocGenGoGRPC, Gateway string
-	GenprotoAPI, ProtovalidateGen            string
-	Pgx, Env, UUID, Prometheus, XText        string
-	Testcontainers, Goleak                   string
-	Redis, Miniredis                         string
+	GenprotoAPI                              string
+	Gorm, Pgx, Viper, Mapstructure           string
+	Prometheus, XText, Redis                 string
 	GCPPubSub, FranzGo                       string
 	AWS, AWSConfig, SQS                      string
 }{
-	Buf:              "v1.75.0",
-	Sqlc:             "v1.31.1",
-	Protobuf:         "v1.36.12",
-	GRPC:             "v1.85.0",
-	ProtocGenGoGRPC:  "v1.6.2",
-	Gateway:          "v2.34.0",
-	GenprotoAPI:      "v0.0.0-20261110000943-09e21b237f2c",
-	ProtovalidateGen: "v1.36.12-20260825204119-511051f7f437.2",
-	Pgx:              "v5.13.0",
-	Env:              "v11.4.2",
-	UUID:             "v1.6.0",
-	Prometheus:       "v1.25.0",
-	XText:            "v0.44.0",
-	Testcontainers:   "v0.45.0",
-	Goleak:           "v1.3.0",
-	Redis:            "v9.23.0",
-	Miniredis:        "v2.40.0",
-	GCPPubSub:        "v2.9.0",
-	FranzGo:          "v1.22.3",
-	AWS:              "v1.48.0",
-	AWSConfig:        "v1.33.21",
-	SQS:              "v1.53.0",
+	Buf:             "v1.75.0",
+	Goose:           "v3.30.2",
+	Mockery:         "v2.53.8",
+	Protobuf:        "v1.36.12",
+	GRPC:            "v1.85.0",
+	ProtocGenGoGRPC: "v1.6.2",
+	Gateway:         "v2.34.0",
+	GenprotoAPI:     "v0.0.0-20261110000943-09e21b237f2c",
+	Gorm:            "v1.31.2",
+	Pgx:             "v5.13.0",
+	Viper:           "v1.21.0",
+	Mapstructure:    "v2.5.0",
+	Prometheus:      "v1.25.0",
+	XText:           "v0.44.0",
+	Redis:           "v9.23.0",
+	GCPPubSub:       "v2.9.0",
+	FranzGo:         "v1.22.3",
+	AWS:             "v1.48.0",
+	AWSConfig:       "v1.33.21",
+	SQS:             "v1.53.0",
 }
 
-// localImages are the images of the local dependencies in compose.yaml;
-// Postgres is also the image of the integration test.
+// localImages are the images of the local dependencies in compose.yaml.
 var localImages = struct {
 	Postgres, MySQL, Redis, PubSubEmulator, Kafka, SQS string
 }{
@@ -73,16 +69,8 @@ const (
 	dbNone     = "none"
 )
 
-// Authentication modes (-auth).
-const (
-	authJWKS          = "jwks"
-	authIntrospection = "introspection"
-	// authNone generates a service without authentication: every caller is
-	// anonymous. It is never the default.
-	authNone = "none"
-)
-
-// Optional features (-with). Each one wires one canonical kitchen package.
+// Optional features (-with). Each one wires one canonical kitchen package
+// and adds a small example.
 const (
 	withRedis    = "redis"
 	withCache    = "cache"
@@ -95,13 +83,13 @@ const (
 
 // features lists the -with values in the order they are shown.
 var features = []struct{ name, desc string }{
-	{withRedis, "Redis client (redisx), shared rate limits"},
-	{withCache, "Read-through Redis cache in front of the item store (cache)"},
-	{withLease, "Leader-elected periodic jobs in the worker (lease on Redis)"},
-	{withPubSub, "Events: publisher, consumer in the worker (pubsub)"},
+	{withRedis, "Redis client (redisx): shared rate limits and introspection cache"},
+	{withCache, "Redis cache (cache) in internal/cache; adds redis"},
+	{withLease, "Leader-elected periodic job in the worker (lease on Redis); adds redis"},
+	{withPubSub, "Events: Greetings publishes GreetingSent, the worker consumes it (pubsub)"},
 	{withOutbox, "Transactional outbox and relay (pubsub/outbox/pgx); needs postgres and pubsub"},
-	{withJobs, "Background tasks stored in the database, run by the worker (jobs); needs postgres or mysql"},
-	{withWebhooks, "Webhooks sent to customers' endpoints, retried for hours (webhook/delivery); needs jobs"},
+	{withJobs, "Background tasks in the database, run by the worker (jobs); needs postgres or mysql"},
+	{withWebhooks, "Webhooks sent to customers' endpoints (webhook/delivery); needs jobs"},
 }
 
 // Message brokers (-pubsub).
@@ -111,9 +99,9 @@ const (
 	brokerSQS   = "sqs"
 )
 
-// protoPkgDir is the placeholder directory in templates/service/proto that
-// becomes the proto package name.
-const protoPkgDir = "_pkg_"
+// snakeDir is the placeholder in template file names that becomes the
+// snake_case name of the service.
+const snakeDir = "_snake_"
 
 type serviceParams struct {
 	projectParams
@@ -127,8 +115,6 @@ type serviceParams struct {
 	Broker string
 	// brokerSet records an explicit -pubsub flag.
 	brokerSet bool
-	// Auth is the token verification: jwks or introspection.
-	Auth string
 }
 
 // Postgres reports whether the service uses PostgreSQL.
@@ -137,18 +123,11 @@ func (p serviceParams) Postgres() bool { return p.DB == dbPostgres }
 // MySQL reports whether the service uses MySQL.
 func (p serviceParams) MySQL() bool { return p.DB == dbMySQL }
 
-// SQL reports whether the service has a SQL database, migrations and sqlc.
+// SQL reports whether the service has a database, repositories and
+// migrations.
 func (p serviceParams) SQL() bool { return p.Postgres() || p.MySQL() }
 
-// DBName, StoreDir and DBHandle name the SQL database, its repository package and
-// the Go type of its connection.
-func (p serviceParams) DBName() string {
-	if p.MySQL() {
-		return "MySQL"
-	}
-	return "PostgreSQL"
-}
-
+// StoreDir is the config key and the repository package of the database.
 func (p serviceParams) StoreDir() string {
 	if p.MySQL() {
 		return "mysql"
@@ -156,31 +135,74 @@ func (p serviceParams) StoreDir() string {
 	return "postgres"
 }
 
-func (p serviceParams) DBHandle() string {
+// DBName names the database in Go identifiers; DBTitle in prose.
+func (p serviceParams) DBName() string {
 	if p.MySQL() {
-		return "*sql.DB"
+		return "MySQL"
 	}
-	return "*pgxpool.Pool"
+	return "Postgres"
 }
 
-// Cache reports whether item reads go through a Redis cache.
-func (p serviceParams) Cache() bool { return p.Has(withCache) }
+func (p serviceParams) DBTitle() string {
+	if p.MySQL() {
+		return "MySQL"
+	}
+	return "PostgreSQL"
+}
 
-// Introspection reports whether tokens are verified by RFC 7662
-// introspection instead of JWKS.
-func (p serviceParams) Introspection() bool { return p.Auth == authIntrospection }
+// DBKey is the config key of the primary database.
+func (p serviceParams) DBKey() string { return p.StoreDir() }
 
-// JWKS reports whether tokens are JWTs checked against the issuer's JWKS.
-func (p serviceParams) JWKS() bool { return p.Auth == authJWKS }
+// GormPkg and GormAlias are the kitchen gorm adapter of the database and
+// its import name.
+func (p serviceParams) GormPkg() string {
+	if p.MySQL() {
+		return "mysqlx/gorm"
+	}
+	return "pgx/gorm"
+}
 
-// NoAuth reports whether the service has no authentication at all.
-func (p serviceParams) NoAuth() bool { return p.Auth == authNone }
+func (p serviceParams) GormAlias() string {
+	if p.MySQL() {
+		return "mysqlxgorm"
+	}
+	return "pgxgorm"
+}
+
+// GooseDialect is the goose driver name of the database.
+func (p serviceParams) GooseDialect() string { return p.StoreDir() }
+
+// JobsDir is the kitchen jobs driver of the database.
+func (p serviceParams) JobsDir() string {
+	if p.MySQL() {
+		return "mysql"
+	}
+	return "pgx"
+}
+
+// Snake is the name with dashes turned into underscores: the proto package
+// (without ".v1"), the proto file prefix and the local database name.
+func (p serviceParams) Snake() string { return strings.ReplaceAll(p.Name, "-", "_") }
+
+// Pascal is the name in PascalCase: the prefix of the proto services.
+func (p serviceParams) Pascal() string {
+	var b strings.Builder
+	for part := range strings.SplitSeq(p.Name, "-") {
+		if part != "" {
+			b.WriteString(strings.ToUpper(part[:1]) + part[1:])
+		}
+	}
+	return b.String()
+}
 
 // Has reports whether feature f is enabled.
 func (p serviceParams) Has(f string) bool { return slices.Contains(p.With, f) }
 
 // Redis reports whether the service opens a Redis client.
 func (p serviceParams) Redis() bool { return p.Has(withRedis) }
+
+// Cache reports whether the service has internal/cache.
+func (p serviceParams) Cache() bool { return p.Has(withCache) }
 
 // Lease reports whether the worker runs leader-elected jobs.
 func (p serviceParams) Lease() bool { return p.Has(withLease) }
@@ -203,50 +225,50 @@ func (p serviceParams) GCP() bool   { return p.PubSub() && p.Broker == brokerGCP
 func (p serviceParams) Kafka() bool { return p.PubSub() && p.Broker == brokerKafka }
 func (p serviceParams) SQS() bool   { return p.PubSub() && p.Broker == brokerSQS }
 
-// ItemEvents reports whether the item use cases publish events through
-// internal/producers (pubsub without the outbox, which writes them in the
-// repository's transaction instead).
-func (p serviceParams) ItemEvents() bool { return p.PubSub() && !p.Outbox() }
-
-// Producers reports whether the service has internal/producers.
-func (p serviceParams) Producers() bool { return p.ItemEvents() || p.Webhooks() }
-
 // Scheduler reports whether the service has internal/scheduler.
 func (p serviceParams) Scheduler() bool { return p.Lease() || p.Jobs() }
 
 // Worker reports whether the service has a "worker" command.
 func (p serviceParams) Worker() bool { return p.PubSub() || p.Lease() || p.Jobs() }
 
-// Commands is the usage of the server binary.
-func (p serviceParams) Commands() string {
-	cmds := []string{"serve"}
-	if p.Worker() {
-		cmds = append(cmds, "worker")
+// KitchenModules are the kitchen modules the service requires, for "make
+// tools".
+func (p serviceParams) KitchenModules() []string {
+	mods := []string{"", "auth", "otelx/prometheus", "otelx/sdk", p.GormPkg()}
+	if !p.SQL() {
+		mods = mods[:4]
 	}
-	if p.SQL() {
-		cmds = append(cmds, "migrate up|down|status")
+	if p.Jobs() {
+		mods = append(mods, "jobs/"+p.JobsDir())
 	}
-	return strings.Join(cmds, " | ")
+	if p.Lease() {
+		mods = append(mods, "lease/redis")
+	}
+	if p.PubSub() {
+		mods = append(mods, "pubsub/"+p.Broker)
+	}
+	if p.Outbox() {
+		mods = append(mods, "pubsub/outbox/pgx")
+	}
+	if p.Redis() {
+		mods = append(mods, "ratelimit/redis")
+	}
+	for i, m := range mods {
+		mods[i] = path.Join(kitchenPath, m)
+	}
+	return mods
 }
-
-// Compose reports whether the service has local dependencies to run in
-// Docker Compose.
-func (p serviceParams) Compose() bool { return p.SQL() || p.Redis() || p.PubSub() }
-
-// ProtoPackage is the proto package (without ".v1") and the directory under
-// proto/ and pb/: the name with dashes turned into underscores.
-func (p serviceParams) ProtoPackage() string { return strings.ReplaceAll(p.Name, "-", "_") }
 
 type serviceTemplateData struct {
 	serviceParams
-	Versions      any
-	GoDirective   string
-	GoImage       string
-	RuntimeImage  string
-	PostgresImage string
-	Images        any
-	// CLIVersion is the zen version that "make check" runs.
-	CLIVersion          string
+	// KitchenRef is the -kitchen-version as given (a release or a branch);
+	// KitchenVersion is a release or the placeholder.
+	KitchenRef          string
+	Versions            any
+	GoDirective         string
+	GoImage             string
+	RuntimeImage        string
+	Images              any
 	GolangciLintVersion string
 }
 
@@ -279,11 +301,7 @@ func newService(ctx context.Context, args []string, ask asker, stdout, stderr io
 	if p.DryRun {
 		_, _ = fmt.Fprintf(stdout, "Would create %s (%d files):\n", p.Dir, len(files))
 		for _, rel := range files.Paths() {
-			mark := ""
-			if slices.Contains(serviceManaged, rel) {
-				mark = "  (managed)"
-			}
-			_, _ = fmt.Fprintf(stdout, "  %s%s\n", rel, mark)
+			_, _ = fmt.Fprintf(stdout, "  %s\n", rel)
 		}
 		return nil
 	}
@@ -291,27 +309,36 @@ func newService(ctx context.Context, args []string, ask asker, stdout, stderr io
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "Created %s (%d files).\n", p.Dir, len(files))
-	manual := "  go mod tidy -e\n  make generate\n  go mod tidy\n"
+	manual := "  go mod tidy -e\n  make buf_gen\n  go mod tidy\n"
 	if len(get) > 0 {
 		manual = "  " + goGet(get) + "\n" + manual
 	}
 	if p.NoGenerate {
-		_, _ = fmt.Fprintf(stdout, "\nNext steps:\n%s%s  make test\n  make run\n", cdStep(p.Dir), manual)
+		_, _ = fmt.Fprintf(stdout, "\nNext steps:\n%s%s%s", cdStep(p.Dir), manual, runSteps(p))
 		return nil
 	}
 	_, _ = fmt.Fprintln(stdout, "Generating code (this downloads modules and buf on the first run)...")
 	if err := generateService(ctx, p.Dir, nil, get, stdout, stderr); err != nil {
 		return fmt.Errorf("%w\nThe project is in %s; finish it by hand:\n%s%s", err, p.Dir, cdStep(p.Dir), manual)
 	}
-	_, _ = fmt.Fprintf(stdout, "\nNext steps:\n%s  make test\n  make run\n", cdStep(p.Dir))
+	_, _ = fmt.Fprintf(stdout, "\nNext steps:\n%s%s", cdStep(p.Dir), runSteps(p))
 	return nil
+}
+
+// runSteps are the commands that run the new service locally.
+func runSteps(p serviceParams) string {
+	s := "  make init-db\n"
+	if p.SQL() {
+		s += "  make migrate-up\n"
+	}
+	return s + "  make run\n"
 }
 
 // generateService resolves the modules, runs buf and tidies go.mod in dir.
 // get, when not empty, lists the module@ref arguments of a first "go get":
 // the kitchen modules that point at a branch or a commit. env, when non-nil,
-// replaces the environment of the commands. The sqlc
-// output ships pre-generated, so sqlc (which needs cgo) is not run here.
+// replaces the environment of the commands. The HTML API docs (make
+// swagger_gen) need redocly and are not rendered here.
 func generateService(ctx context.Context, dir string, env []string, get []string, stdout, stderr io.Writer) error {
 	var steps [][]string
 	if len(get) > 0 {
@@ -341,8 +368,7 @@ func parseServiceFlags(args []string, stderr io.Writer) (serviceParams, error) {
 	fs := flag.NewFlagSet("zen new service", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	p.addFlags(fs, "github.com/acme/orders", "service name, used for the proto package and telemetry")
-	fs.StringVar(&p.DB, "db", dbPostgres, `database: "postgres" (pgx), "mysql" (database/sql), both with sqlc and goose migrations, or "none"`)
-	fs.StringVar(&p.Auth, "auth", authJWKS, `token verification: "jwks" (JWTs), "introspection" (RFC 7662, opaque tokens) or "none" (no authentication: every caller is anonymous)`)
+	fs.StringVar(&p.DB, "db", dbPostgres, `database: "postgres" or "mysql" (gorm on kitchen pgx/mysqlx, read replicas, goose migrations), or "none"`)
 	fs.BoolVar(&p.NoGenerate, "no-generate", false, "do not run go mod tidy and buf generate after writing the project")
 	fs.BoolVar(&p.DryRun, "dry-run", false, "list the files that would be generated; write nothing")
 	fs.Func("with", "comma-separated optional features: "+featureNames(), func(v string) error {
@@ -376,9 +402,6 @@ func (p *serviceParams) applyDefaults() {
 	if (p.Lease() || p.Cache()) && !p.Redis() {
 		p.With = append(p.With, withRedis)
 	}
-	if p.Auth == "" {
-		p.Auth = authJWKS
-	}
 	slices.Sort(p.With)
 	p.With = slices.Compact(p.With)
 	if p.Broker == "" {
@@ -392,11 +415,6 @@ func (p *serviceParams) validate() error {
 	case dbPostgres, dbMySQL, dbNone:
 	default:
 		errs = append(errs, fmt.Errorf("-db %q: want %q, %q or %q", p.DB, dbPostgres, dbMySQL, dbNone))
-	}
-	switch p.Auth {
-	case authJWKS, authIntrospection, authNone:
-	default:
-		errs = append(errs, fmt.Errorf("-auth %q: want %q, %q or %q", p.Auth, authJWKS, authIntrospection, authNone))
 	}
 	for _, f := range p.With {
 		if !slices.ContainsFunc(features, func(x struct{ name, desc string }) bool { return x.name == f }) {
@@ -429,24 +447,21 @@ var fileRules = []struct {
 	paths []string
 	keep  func(serviceParams) bool
 }{
-	{[]string{"migrations/", "sqlc.yaml", "internal/bootstrap/migrate.go"}, serviceParams.SQL},
-	{[]string{"internal/repository/postgres/"}, serviceParams.Postgres},
-	{[]string{"internal/repository/mysql/"}, serviceParams.MySQL},
-	{[]string{"internal/repository/cached/"}, serviceParams.Cache},
+	{[]string{"migrations/", "internal/repositories/", "internal/must/postgres.go", "internal/must/mysql.go"}, serviceParams.SQL},
+	{[]string{"internal/must/postgres.go"}, serviceParams.Postgres},
+	{[]string{"internal/must/mysql.go"}, serviceParams.MySQL},
 	{[]string{"migrations/00002_create_outbox.sql"}, serviceParams.Outbox},
-	{[]string{"internal/bootstrap/redis.go"}, serviceParams.Redis},
-	{[]string{"internal/events/", "internal/subscribers/"}, serviceParams.PubSub},
-	{[]string{"internal/bootstrap/broker_gcp.go"}, serviceParams.GCP},
-	{[]string{"internal/bootstrap/broker_kafka.go"}, serviceParams.Kafka},
-	{[]string{"internal/bootstrap/broker_sqs.go"}, serviceParams.SQS},
-	{[]string{"internal/producers/items.go", "internal/producers/items_test.go"}, serviceParams.ItemEvents},
-	{[]string{"internal/producers/webhook.go", "internal/producers/webhook_test.go"}, serviceParams.Webhooks},
-	{[]string{"internal/producers/"}, serviceParams.Producers},
-	{[]string{"internal/scheduler/jobs.go", "internal/scheduler/jobs_test.go", "internal/scheduler/heartbeat_job.go"}, serviceParams.Lease},
-	{[]string{"migrations/00003_create_jobs.sql", "internal/bootstrap/jobs.go", "internal/scheduler/tasks.go", "internal/scheduler/tasks_test.go", "internal/scheduler/heartbeat_task.go"}, serviceParams.Jobs},
+	{[]string{"migrations/00003_create_jobs.sql", "internal/must/jobs.go", "internal/scheduler/tasks.go", "internal/scheduler/heartbeat_task.go"}, serviceParams.Jobs},
+	{[]string{"internal/scheduler/jobs.go", "internal/scheduler/heartbeat_job.go"}, serviceParams.Lease},
 	{[]string{"internal/scheduler/"}, serviceParams.Scheduler},
-	{[]string{"internal/bootstrap/worker.go"}, serviceParams.Worker},
-	{[]string{"compose.yaml"}, serviceParams.Compose},
+	{[]string{"internal/must/redis.go"}, serviceParams.Redis},
+	{[]string{"internal/cache/"}, serviceParams.Cache},
+	{[]string{"internal/consumers/", "internal/models/greeting_sent.go"}, serviceParams.PubSub},
+	{[]string{"internal/must/broker_gcp.go"}, serviceParams.GCP},
+	{[]string{"internal/must/broker_kafka.go"}, serviceParams.Kafka},
+	{[]string{"internal/must/broker_sqs.go"}, serviceParams.SQS},
+	{[]string{"internal/webhooks/"}, serviceParams.Webhooks},
+	{[]string{"cmd/server/worker.go"}, serviceParams.Worker},
 }
 
 func keepFile(p serviceParams, rel string) bool {
@@ -471,13 +486,12 @@ func renderServiceRefs(p serviceParams) (scaffold.Files, []string, error) {
 	tp.KitchenVersion = releaseOr(p.KitchenVersion)
 	files, err := scaffold.Render(templatesFS, "templates/service", serviceTemplateData{
 		serviceParams:       tp,
+		KitchenRef:          p.KitchenVersion,
 		Versions:            serviceVersions,
 		GoDirective:         goDirective,
 		GoImage:             goImage,
 		RuntimeImage:        runtimeImage,
-		PostgresImage:       localImages.Postgres,
 		Images:              localImages,
-		CLIVersion:          pinnedCLIVersion(p.KitchenVersion),
 		GolangciLintVersion: golangciLintVersion,
 	})
 	if err != nil {
@@ -488,53 +502,27 @@ func renderServiceRefs(p serviceParams) (scaffold.Files, []string, error) {
 		if !keepFile(p, rel) {
 			continue
 		}
-		// The jobs migration follows the outbox's; without an outbox it is
-		// the second one.
-		if rel == "migrations/00003_create_jobs.sql" && !p.Outbox() {
-			rel = "migrations/00002_create_jobs.sql"
-		}
-		if dir, rest, ok := strings.Cut(rel, "proto/"+protoPkgDir+"/"); ok && dir == "" {
-			rel = path.Join("proto", p.ProtoPackage(), rest)
-		}
-		// One broker file is kept; it is always broker.go.
-		if strings.HasPrefix(rel, "internal/bootstrap/broker_") {
-			rel = "internal/bootstrap/broker.go"
-		}
-		out[rel] = b
-	}
-	// The example domain.
-	item, err := newEntity("item", "")
-	if err != nil {
-		return nil, nil, err
-	}
-	dom, ports, err := renderDomain(p, item, "00001", true)
-	if err != nil {
-		return nil, nil, err
-	}
-	for rel, b := range dom {
-		out[rel] = b
-	}
-	if out["internal/usecases/ports.go"], err = insertBefore(out["internal/usecases/ports.go"], "zen:ports", ports); err != nil {
-		return nil, nil, err
-	}
-	if err := addManaged(out, p); err != nil {
-		return nil, nil, err
+		out[servicePath(p, rel)] = b
 	}
 	get, err := floatKitchen(out, p.Module, func(string) string { return p.KitchenVersion })
 	return out, get, err
 }
 
-// pinnedCLIVersion is the zen version that generated projects run for
-// "zen check": this CLI's when it is a release, else the kitchen version of
-// the project (a release, or the branch it follows).
-func pinnedCLIVersion(kitchenVersion string) string {
-	if v := cliVersion(); semverRE.MatchString(v) {
-		return v
+// servicePath maps a template path to the path in the project.
+func servicePath(p serviceParams, rel string) string {
+	switch {
+	case rel == "migrations/00003_create_jobs.sql" && !p.Outbox():
+		// The jobs migration follows the outbox's; without an outbox it is
+		// the second one.
+		return "migrations/00002_create_jobs.sql"
+	case strings.HasPrefix(rel, "internal/must/broker_"):
+		// One broker file is kept; it is always broker.go.
+		return "internal/must/broker.go"
+	case strings.HasPrefix(rel, "internal/repositories/postgres/"):
+		// One repository package: postgres/ or mysql/.
+		return path.Join("internal/repositories", p.StoreDir(), p.StoreDir()+".go")
 	}
-	if kitchenVersion != "" {
-		return kitchenVersion
-	}
-	return defaultKitchenVersion
+	return strings.ReplaceAll(rel, snakeDir, p.Snake())
 }
 
 func matchesAny(rel string, patterns []string) bool {
@@ -555,8 +543,8 @@ func askService(ctx context.Context, a asker, p *serviceParams) error {
 	}
 	if !p.set["db"] {
 		if err := a.choose(ctx, question{id: "db", title: "Database", options: []option{
-			{"PostgreSQL (pgx, sqlc, goose migrations)", dbPostgres},
-			{"MySQL (database/sql, sqlc, goose migrations)", dbMySQL},
+			{"PostgreSQL (gorm on kitchen pgx, goose migrations)", dbPostgres},
+			{"MySQL (gorm on kitchen mysqlx, goose migrations)", dbMySQL},
 			{"None", dbNone},
 		}}, &p.DB); err != nil {
 			return err
@@ -586,15 +574,6 @@ func askService(ctx context.Context, a asker, p *serviceParams) error {
 			return err
 		}
 	}
-	if !p.set["auth"] {
-		if err := a.choose(ctx, question{id: "auth", title: "Token verification", options: []option{
-			{"JWTs checked against the issuer's JWKS", authJWKS},
-			{"Opaque tokens through RFC 7662 introspection", authIntrospection},
-			{"None: no authentication, every caller is anonymous", authNone},
-		}}, &p.Auth); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -607,7 +586,7 @@ const withNone = "none"
 func validateFeatureAnswer(with []string) error {
 	if slices.Contains(with, withNone) {
 		if len(with) > 1 {
-			return errors.New("None cannot be combined with other features")
+			return errors.New(`"None" cannot be combined with other features`)
 		}
 		return nil
 	}

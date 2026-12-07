@@ -1,22 +1,19 @@
-// Command zen scaffolds new projects that use the kitchen libraries.
+// Command zen generates gRPC + REST services that use the kitchen libraries.
 //
 // Usage:
 //
-//	zen new service [flags]  create a gRPC + REST service
-//	zen new mcp [flags]      create an MCP server
-//	zen add <kind> <name>    add a domain, consumer or job to a generated service
-//	zen check [flags]        check the managed files of a generated service
+//	zen new service [flags]  create a service
 //	zen version
 //
-// Run "zen new service -h" or "zen new mcp -h" for the flags. With a
-// terminal, "zen new" without -module and "zen add" without a kind or name
-// ask for the missing values one question at a time, skipping the ones
-// given as flags. With -yes or without a terminal they use flags only,
-// which suits CI.
+// Run "zen new service -h" for the flags. With a terminal, "zen new
+// service" without -module asks for the missing values one question at a
+// time, skipping the ones given as flags. With -yes or without a terminal it
+// uses flags only, which suits CI.
 package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +23,19 @@ import (
 	"runtime/debug"
 )
 
+//go:embed all:templates
+var templatesFS embed.FS
+
+// Versions written into generated services. Bump them together with the
+// golden files (go test ./... -update).
+const (
+	defaultKitchenVersion = "v0.1.0"
+	goDirective           = "1.26.0"
+	goImage               = "1.27-alpine3.24"
+	runtimeImage          = "gcr.io/distroless/static-debian13:nonroot"
+	golangciLintVersion   = "v2.15.0"
+)
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
@@ -33,15 +43,10 @@ func main() {
 	os.Exit(code)
 }
 
-const usage = `zen scaffolds projects that use github.com/dungnh3/kitchen.
+const usage = `zen generates gRPC + REST services that use github.com/dungnh3/kitchen.
 
 Usage:
-  zen new service [flags]  create a gRPC + REST service (run with -h for flags)
-  zen new mcp [flags]      create an MCP server (run with -h for flags)
-  zen add <kind> <name>    add a domain, consumer or job to a generated service
-                           (without <kind> or <name>, it asks)
-                           (without <kind> or <name>, it asks)
-  zen check [flags]        check the managed files of a generated service
+  zen new service [flags]  create a service (run with -h for flags)
   zen version              print the version
 `
 
@@ -59,17 +64,11 @@ func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 			return 2
 		}
 		switch args[1] {
-		case "mcp":
-			err = newMCP(ctx, args[2:], ask, stdout, stderr)
 		case "service":
 			err = newService(ctx, args[2:], ask, stdout, stderr)
 		default:
-			err = fmt.Errorf("unknown template %q", args[1])
+			err = fmt.Errorf("unknown template %q: zen generates services only (zen new service)", args[1])
 		}
-	case "add":
-		err = addCommand(ctx, args[1:], ask, stdout, stderr)
-	case "check":
-		err = checkCommand(ctx, args[1:], stdout, stderr)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version())
 	case "help", "-h", "--help":

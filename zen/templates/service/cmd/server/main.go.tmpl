@@ -2,17 +2,13 @@
 //
 // Usage:
 //
-//	server [serve]           serve gRPC and REST until SIGINT or SIGTERM
+//	server [serve]   serve gRPC and REST until SIGINT or SIGTERM
 {%- if .Worker %}
-//	server worker            do the background work until SIGINT or SIGTERM
-{%- end %}
-{%- if .SQL %}
-//	server migrate up        apply pending database migrations
-//	server migrate down      roll back the last migration
-//	server migrate status    print the state of each migration
+//	server worker    do the background work until SIGINT or SIGTERM
 {%- end %}
 //
-// The configuration comes from environment variables; see config.
+// The configuration is config/default.yaml plus the environment; see
+// package config.
 package main
 
 import (
@@ -23,10 +19,17 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/dungnh3/kitchen/auth"
+	xcontext "github.com/dungnh3/kitchen/context"
+	"github.com/dungnh3/kitchen/errs"
 	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/server"
 
-	"{% .Module %}/internal/bootstrap"
 	"{% .Module %}/config"
+	xerr "{% .Module %}/internal/errors"
+	"{% .Module %}/internal/middleware"
+	"{% .Module %}/internal/must"
+	"{% .Module %}/internal/services"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -43,7 +46,6 @@ func run(args []string) error {
 	// Install kitchen's process logger first: every package (server, pgx,
 	// auth, otelx, ...) logs through log.Default(). LOG_LEVEL, LOG_FORMAT,
 	// LOG_SCHEMA and LOG_OUTPUT configure it; the default output is stdout.
-	// Request logs carry request_id and user_id (set by kitchen/context).
 	logOpts, logErr := log.OptionsFromEnv()
 	logger, err := log.Setup(logOpts)
 	if err != nil {
@@ -62,16 +64,80 @@ func run(args []string) error {
 	}
 	switch {
 	case len(args) == 0 || len(args) == 1 && args[0] == "serve":
-		return bootstrap.Run(ctx, cfg, logger, version)
+		return serve(ctx, cfg, logger)
 {%- if .Worker %}
 	case len(args) == 1 && args[0] == "worker":
-		return bootstrap.RunWorker(ctx, cfg, logger, version)
-{%- end %}
-{%- if .SQL %}
-	case len(args) == 2 && args[0] == "migrate":
-		return bootstrap.Migrate(ctx, cfg, logger, args[1], os.Stdout)
+		return runWorker(ctx, cfg, logger)
 {%- end %}
 	default:
-		return errors.New("usage: server [{% .Commands %}]")
+		return errors.New("usage: server [serve{% if .Worker %} | worker{% end %}]")
 	}
+}
+
+// serve serves the API until ctx is cancelled, then shuts down gracefully.
+func serve(ctx context.Context, cfg *config.Config, logger *log.Logger) (err error) {
+	if err := cfg.ValidateAuth(); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	deps, err := must.InitDependencies(ctx, cfg, logger, version)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, deps.Close(ctx)) }()
+
+	bundle, err := xerr.NewBundle()
+	if err != nil {
+		return fmt.Errorf("errors: %w", err)
+	}
+	errh := errs.NewHandler(errs.Config{Logger: logger, Localizer: bundle, Domain: cfg.Server.ErrorDomain})
+
+	limiter, err := middleware.RateLimit(cfg.RateLimit, deps, errh, logger)
+	if err != nil {
+		return err
+	}
+	serverOpts := []server.Option{
+		server.WithLogger(logger),
+		server.WithVersion(version),
+		server.WithErrors(errh),
+		server.WithGRPCAddr(cfg.Server.GRPC.Addr()),
+		server.WithHTTPAddr(cfg.Server.HTTP.Addr()),
+		server.WithTracerProvider(deps.Telemetry.TracerProvider()),
+		server.WithMeterProvider(deps.Telemetry.MeterProvider()),
+		server.WithPropagator(deps.Telemetry.Propagator()),
+		server.WithRateLimit(limiter),
+		server.WithShutdownDelay(cfg.Server.ShutdownDelay),
+		server.WithShutdownTimeout(cfg.Server.ShutdownTimeout),
+		server.WithReadiness(deps.Checks()...),
+		server.WithServices(services.NewService(cfg, logger, deps)),
+	}
+	if len(cfg.Server.TrustedProxies) > 0 {
+		tp, err := xcontext.NewTrustedProxies(cfg.Server.TrustedProxies...)
+		if err != nil {
+			return fmt.Errorf("server.trusted_proxies: %w", err)
+		}
+		serverOpts = append(serverOpts, server.WithTrustedProxies(tp))
+	}
+	if addr := cfg.Admin.Addr(); addr != "" {
+		serverOpts = append(serverOpts, server.WithAdmin(addr, deps.AdminOptions()...))
+	}
+	if cfg.ReflectionEnabled {
+		serverOpts = append(serverOpts, server.WithReflection())
+	}
+
+	authn, closeAuth, err := middleware.Auth(cfg.Auth, deps, errh, logger)
+	if err != nil {
+		return err
+	}
+	defer closeAuth()
+	if authn == nil {
+		logger.WarnContext(ctx, "authentication is disabled (auth.disabled=true): every caller is anonymous")
+	} else {
+		serverOpts = append(serverOpts, server.WithAuth(authn), server.WithUserIDFrom(auth.SubjectFromContext))
+	}
+
+	srv, err := server.New(serverOpts...)
+	if err != nil {
+		return err
+	}
+	return srv.Run(ctx)
 }

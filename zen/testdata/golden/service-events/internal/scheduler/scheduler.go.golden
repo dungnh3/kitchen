@@ -4,5 +4,5 @@
 // replica that holds the job's lease runs it every interval, and another
 // replica takes over when that one stops or loses the lease. A run is
 // cancelled when the lease is lost, so a run must stop promptly once its
-// context is done. "zen add job <name>" adds a job.
+// context is done.
 package scheduler

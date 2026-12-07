@@ -1,0 +1,5 @@
+syntax = "proto3";
+
+package billing.v1;
+
+// The resources of billing, shared by the messages of both services.

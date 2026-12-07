@@ -1,3 +1,0 @@
-// Package producers sends what the service emits: webhooks to customers' endpoints. Its types implement
-// the ports in internal/usecases or are called from them.
-package producers

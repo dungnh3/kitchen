@@ -1,279 +1,299 @@
-// Package config loads the service configuration from environment variables.
+// Package config loads the configuration of catalog.
+//
+// The defaults are in default.yaml, embedded in the binary. Every key can be
+// overridden by an environment variable: the key in upper case with "__"
+// between the levels, for example SERVER__GRPC__PORT or POSTGRES__PASSWORD.
+// Lists are comma-separated (RATE_LIMIT__WHITELIST=ip:10.0.0.0/8,user:qa);
+// REPLICAS is a JSON array of objects with the keys of postgres.
+//
+// Logging is configured separately by LOG_LEVEL, LOG_FORMAT, LOG_SCHEMA and
+// LOG_OUTPUT, and telemetry by the standard OTEL_* variables
+// (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SDK_DISABLED, ...).
 package config
 
 import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
 	"time"
 
-	"github.com/caarlos0/env/v11"
-	"github.com/dungnh3/kitchen/webhook"
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/spf13/viper"
 )
 
-// EnvProduction is the APP_ENV value of production deployments. Unsafe
-// settings such as AUTH_DISABLED are refused there.
+//go:embed default.yaml
+var defaultConfig []byte
+
+// EnvProduction is the environment of production deployments. Unsafe
+// settings such as auth.disabled are refused there.
 const EnvProduction = "production"
 
-// Config is the service configuration. Logging is configured separately by
-// LOG_LEVEL, LOG_FORMAT, LOG_SCHEMA and LOG_OUTPUT, and telemetry by the standard OTEL_*
-// variables (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SDK_DISABLED, ...).
+// Config is the configuration of the service.
 type Config struct {
-	// Env names the deployment: development, staging, production, ...
-	Env string `env:"APP_ENV" envDefault:"development"`
+	// Environment names the deployment: local, dev, staging, production.
+	Environment string `mapstructure:"environment"`
+	// ReflectionEnabled registers gRPC server reflection (for grpcurl).
+	ReflectionEnabled bool `mapstructure:"reflection_enabled"`
 
-	GRPCAddr string `env:"GRPC_ADDR" envDefault:":10000"`
-	HTTPAddr string `env:"HTTP_ADDR" envDefault:":8080"`
-	// AdminAddr enables the admin port (/livez, /readyz with details,
-	// /version, /metrics, /debug/pprof/). Never expose it publicly.
-	AdminAddr string `env:"ADMIN_ADDR"`
-	// GRPCReflection registers gRPC server reflection (for grpcurl).
-	GRPCReflection bool `env:"GRPC_REFLECTION"`
+	Server Server `mapstructure:"server"`
+	Admin  Admin  `mapstructure:"admin"`
 
+	Postgres Postgres `mapstructure:"postgres"`
+	// Replicas are read-only copies of Postgres: reads outside a transaction
+	// go to one of them, everything else to Postgres.
+	Replicas []Postgres `mapstructure:"replicas"`
+	Redis    Redis      `mapstructure:"redis"`
+
+	Auth      Auth      `mapstructure:"auth"`
+	RateLimit RateLimit `mapstructure:"rate_limit"`
+	PubSub    PubSub    `mapstructure:"pubsub"`
+}
+
+// Server configures the gRPC and REST listeners.
+type Server struct {
+	GRPC Listen `mapstructure:"grpc"`
+	HTTP Listen `mapstructure:"http"`
 	// ShutdownDelay keeps serving after the server is marked not ready, so
 	// load balancers stop routing to it first. It is part of ShutdownTimeout.
-	ShutdownDelay   time.Duration `env:"SHUTDOWN_DELAY" envDefault:"5s"`
-	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"30s"`
-
+	ShutdownDelay   time.Duration `mapstructure:"shutdown_delay"`
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
 	// TrustedProxies lists the CIDRs of every proxy hop in front of the
 	// service (load balancer, ingress); it decides the client IP used by
 	// rate limits. Empty trusts no X-Forwarded-For header.
-	TrustedProxies []string `env:"TRUSTED_PROXIES"`
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
 	// ErrorDomain is the ErrorInfo.domain of API errors (AIP-193).
-	ErrorDomain string `env:"ERROR_DOMAIN" envDefault:"catalog"`
-
-	Database  Database  `envPrefix:"DB_"`
-	Redis     Redis     `envPrefix:"REDIS_"`
-	PubSub    PubSub    `envPrefix:"PUBSUB_"`
-	Auth      Auth      `envPrefix:"AUTH_"`
-	RateLimit RateLimit `envPrefix:"RATE_LIMIT_"`
-	Clients   Clients
-	Webhooks  Webhooks
+	ErrorDomain string `mapstructure:"error_domain"`
 }
 
-// Clients configures the gRPC services this service calls. "zen add
-// client" adds one above "zen:clients"; its variables start with its name,
-// for example BILLING_ADDR.
-type Clients struct {
-	// zen:clients
+// Listen is a listening address.
+type Listen struct {
+	Host string `mapstructure:"host"`
+	Port int    `mapstructure:"port"`
 }
 
-// Client configures the connection to a gRPC service (see
-// github.com/dungnh3/kitchen/grpcx).
-type Client struct {
-	// Addr is the target, host:port or dns:///host:port. Point it at a
-	// headless Kubernetes service so that calls spread over every pod.
-	Addr string `env:"ADDR"`
-	// Timeout is the deadline of calls that have none of their own.
-	Timeout time.Duration `env:"TIMEOUT" envDefault:"10s"`
-	// Insecure sends the calls in plaintext. Use it only behind a service
-	// mesh that does mTLS, or for a local server.
-	Insecure bool `env:"INSECURE"`
-	// CAFile is a PEM file of the CAs that sign the server's certificate;
-	// empty means the system roots.
-	CAFile string `env:"CA_FILE"`
+// Addr returns host:port.
+func (l Listen) Addr() string { return net.JoinHostPort(l.Host, strconv.Itoa(l.Port)) }
+
+// Admin configures the private admin port: /livez, /readyz with details,
+// /version, /metrics and /debug/pprof/. Never expose it publicly.
+type Admin struct {
+	// Port 0 turns the admin port off.
+	Port int `mapstructure:"port"`
 }
 
-// Webhooks configures the webhooks this service receives. "zen add webhook"
-// adds one above "zen:webhooks"; its variables start with its name, for
-// example BILLING_WEBHOOK_SECRET.
-type Webhooks struct {
-	// zen:webhooks
-}
-
-// Webhook configures one webhook receiver (see
-// github.com/dungnh3/kitchen/webhook).
-type Webhook struct {
-	// Secrets verify the sender's signatures: "whsec_..." secrets or
-	// "whpk_..." public keys, comma-separated. Give the old and the new one
-	// while the sender rotates.
-	Secrets []string `env:"SECRET"`
-}
-
-// Validate reports the invalid settings of w; prefix is the prefix of its
-// variables, for example BILLING_WEBHOOK_.
-func (w Webhook) Validate(prefix string) error {
-	if len(w.Secrets) == 0 {
-		return fmt.Errorf("%sSECRET is required", prefix)
+// Addr returns the admin address, or "" when the admin port is off.
+func (a Admin) Addr() string {
+	if a.Port == 0 {
+		return ""
 	}
-	if _, err := webhook.NewVerifier(webhook.VerifierConfig{Secrets: w.Secrets}); err != nil {
-		return fmt.Errorf("%sSECRET: %w", prefix, err)
-	}
-	return nil
+	return net.JoinHostPort("", strconv.Itoa(a.Port))
 }
 
-// Validate reports the invalid settings of c; prefix is the prefix of its
-// variables, for example BILLING_.
-func (c Client) Validate(prefix string) error {
-	var errs []error
-	if c.Addr == "" {
-		errs = append(errs, fmt.Errorf("%sADDR is required", prefix))
-	}
-	if c.Timeout < 0 {
-		errs = append(errs, fmt.Errorf("%sTIMEOUT must not be negative", prefix))
-	}
-	if c.Insecure && c.CAFile != "" {
-		errs = append(errs, fmt.Errorf("%sINSECURE and %sCA_FILE are exclusive", prefix, prefix))
-	}
-	return errors.Join(errs...)
-}
-
-// Database configures PostgreSQL.
-type Database struct {
-	// URL is a postgres:// URL. TLS is required unless the URL sets another
-	// sslmode, for example sslmode=disable for a local database.
-	URL string `env:"URL,required"`
-	// MaxConns bounds the pool; 0 means the URL's pool_max_conns, else
-	// max(4, number of CPUs).
-	MaxConns int32 `env:"MAX_CONNS"`
+// Postgres configures a PostgreSQL server (see
+// github.com/dungnh3/kitchen/pgx).
+type Postgres struct {
+	Host     string `mapstructure:"host"`
+	Port     int    `mapstructure:"port"`
+	Database string `mapstructure:"database"`
+	Username string `mapstructure:"username"`
+	Password string `mapstructure:"password"`
+	// SSLMode is a libpq sslmode. It defaults to require; disable is only
+	// for a local database.
+	SSLMode string `mapstructure:"sslmode"`
+	// MaxConns bounds the pool; 0 means max(4, number of CPUs).
+	MaxConns int32 `mapstructure:"max_conns"`
 	// StatementTimeout cancels queries that run longer; 0 keeps the server
 	// default.
-	StatementTimeout time.Duration `env:"STATEMENT_TIMEOUT" envDefault:"30s"`
-	// MigrateOnStart applies pending migrations before serving. Prefer
-	// running "server migrate up" as a separate deployment step.
-	MigrateOnStart bool `env:"MIGRATE_ON_START"`
+	StatementTimeout time.Duration `mapstructure:"statement_timeout"`
 }
 
 // Redis configures the Redis client (see github.com/dungnh3/kitchen/redisx).
 type Redis struct {
-	// Addrs are host:port addresses. Several addresses select Cluster mode,
-	// or Sentinel mode with MasterName.
-	Addrs      []string `env:"ADDRS"`
-	MasterName string   `env:"MASTER_NAME"`
-	Username   string   `env:"USERNAME"`
-	Password   string   `env:"PASSWORD"`
-	DB         int      `env:"DB"`
+	// Address is host:port.
+	Address  string `mapstructure:"address"`
+	Username string `mapstructure:"username"`
+	Password string `mapstructure:"password"`
+	DB       int    `mapstructure:"db"`
 	// TLS encrypts the connections. Turn it off only for a local Redis.
-	TLS bool `env:"TLS" envDefault:"true"`
+	TLS bool `mapstructure:"tls"`
+}
+
+// Auth configures bearer-token authentication. Every method, except the
+// health service, needs an opaque token that the authorization server's
+// RFC 7662 introspection endpoint reports active for Audience.
+type Auth struct {
+	// Disabled turns authentication off for local runs. It is refused when
+	// environment is production.
+	Disabled bool `mapstructure:"disabled"`
+	// IntrospectionURL is the introspection endpoint, for example
+	// https://idp.example.com/oauth2/introspect.
+	IntrospectionURL string `mapstructure:"introspection_url"`
+	// ClientID and ClientSecret authenticate this service to the endpoint
+	// (HTTP Basic).
+	ClientID     string `mapstructure:"client_id"`
+	ClientSecret string `mapstructure:"client_secret"`
+	// Issuer, when set, must equal the iss of every introspection response.
+	Issuer   string `mapstructure:"issuer"`
+	Audience string `mapstructure:"audience"`
+	// CacheKey authenticates the introspection results that the instances
+	// share through Redis: at least 32 random bytes, the same on every
+	// instance, kept secret.
+	CacheKey string `mapstructure:"cache_key"`
+}
+
+// RateLimit configures the per-caller rate limits. The limits themselves
+// are in internal/middleware/ratelimit.go.
+type RateLimit struct {
+	Enabled bool `mapstructure:"enabled"`
+	// DryRun counts and logs but never rejects.
+	DryRun bool `mapstructure:"dry_run"`
+	// Whitelist lists identities that are never limited: user:<id>,
+	// ip:<address> or ip:<CIDR>.
+	Whitelist []string `mapstructure:"whitelist"`
 }
 
 // PubSub configures the message broker (Amazon SQS).
 type PubSub struct {
-	// ItemsTopic is the URL of the queue that receives an ItemCreated event
-	// for every new item; the worker consumes it. Credentials, region and
-	// endpoint come from the standard AWS_* variables.
-	ItemsTopic string `env:"ITEMS_TOPIC"`
-	// Concurrency is the number of messages the worker handles at once.
-	Concurrency int `env:"CONCURRENCY" envDefault:"10"`
-
-	// The subscriptions of the consumers that "zen add consumer" adds
-	// above "zen:subscriptions".
-	// zen:subscriptions
+	Publishers  Publishers  `mapstructure:"publishers"`
+	Subscribers Subscribers `mapstructure:"subscribers"`
 }
 
-// Subscription is a topic and the worker's subscription to it.
-type Subscription struct {
+// Publishers lists the topics the service publishes to.
+type Publishers struct {
+	GreetingSent Publisher `mapstructure:"greeting_sent"`
+}
+
+// Publisher is one topic.
+type Publisher struct {
 	// Topic is the queue URL.
-	Topic string `env:"TOPIC"`
+	Topic string `mapstructure:"topic"`
 }
 
-// Validate reports the missing settings of s; prefix is the prefix of its
-// variables, for example PUBSUB_ORDERS_.
-func (s Subscription) Validate(prefix string) error {
-	var errs []error
-	if s.Topic == "" {
-		errs = append(errs, fmt.Errorf("%sTOPIC is required", prefix))
+// Subscribers lists the subscriptions the worker consumes.
+type Subscribers struct {
+	GreetingSent Subscriber `mapstructure:"greeting_sent"`
+}
+
+// Subscriber is one subscription of the worker.
+type Subscriber struct {
+	// Topic is the URL of the queue the worker reads.
+	Topic string `mapstructure:"topic"`
+	// Concurrency is the number of messages handled at once.
+	Concurrency int `mapstructure:"concurrency"`
+}
+
+// Load reads default.yaml and the environment, and validates the result.
+func Load() (*Config, error) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	if err := v.ReadConfig(bytes.NewReader(defaultConfig)); err != nil {
+		return nil, fmt.Errorf("config: read default.yaml: %w", err)
 	}
-	return errors.Join(errs...)
-}
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "__"))
+	v.AutomaticEnv()
 
-// Auth configures bearer-token authentication. Every method needs a valid
-// JWT signed by Issuer for Audience, except the health service.
-type Auth struct {
-	// Disabled turns authentication off. It is refused in production.
-	Disabled bool   `env:"DISABLED"`
-	Issuer   string `env:"ISSUER"`
-	// JWKSURL is the issuer's key set, for example
-	// https://issuer.example.com/.well-known/jwks.json.
-	JWKSURL  string `env:"JWKS_URL"`
-	Audience string `env:"AUDIENCE"`
-	// TokenTypes, when set, lists the accepted JWT "typ" values, for example
-	// at+jwt for RFC 9068 access tokens.
-	TokenTypes []string `env:"TOKEN_TYPES"`
-}
-
-// RateLimit configures the per-caller rate limits.
-type RateLimit struct {
-	Disabled bool `env:"DISABLED"`
-	// DryRun counts and logs but never rejects.
-	DryRun bool `env:"DRY_RUN"`
-	// Exempt lists identities that are never limited: user:<id>,
-	// ip:<address> or ip:<CIDR>.
-	Exempt []string `env:"EXEMPT"`
-}
-
-// Load reads and validates the configuration from the environment.
-func Load() (Config, error) { return load(env.Options{}) }
-
-func load(opts env.Options) (Config, error) {
-	c, err := env.ParseAsWithOptions[Config](opts)
+	cfg := &Config{}
+	err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
+		mapstructure.StringToTimeDurationHookFunc(),
+		jsonToSlice,
+		mapstructure.StringToSliceHookFunc(","),
+	)))
 	if err != nil {
-		return c, err
+		return nil, fmt.Errorf("config: %w", err)
 	}
-	return c, c.validate()
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	return cfg, nil
 }
 
-func (c Config) validate() error {
-	var errs []error
-	if c.ShutdownDelay < 0 || c.ShutdownTimeout <= 0 || c.ShutdownDelay >= c.ShutdownTimeout {
-		errs = append(errs, errors.New("SHUTDOWN_DELAY and SHUTDOWN_TIMEOUT: want 0 <= delay < timeout"))
+// jsonToSlice decodes an environment variable holding a JSON array of
+// objects, such as REPLICAS, into a list of structs.
+func jsonToSlice(from, to reflect.Type, data any) (any, error) {
+	s, ok := data.(string)
+	if !ok || from.Kind() != reflect.String || to.Kind() != reflect.Slice || to.Elem().Kind() != reflect.Struct {
+		return data, nil
 	}
-	if c.Database.MaxConns < 0 || c.Database.StatementTimeout < 0 {
-		errs = append(errs, errors.New("DB_MAX_CONNS and DB_STATEMENT_TIMEOUT must not be negative"))
+	if strings.TrimSpace(s) == "" {
+		return []map[string]any{}, nil
+	}
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, fmt.Errorf("want a JSON array of objects: %w", err)
+	}
+	return out, nil
+}
+
+// Validate reports the invalid settings.
+func (c *Config) Validate() error {
+	var errs []error
+	for name, l := range map[string]Listen{"server.grpc": c.Server.GRPC, "server.http": c.Server.HTTP} {
+		if l.Port <= 0 || l.Port > 65535 {
+			errs = append(errs, fmt.Errorf("%s.port: want 1-65535, got %d", name, l.Port))
+		}
+	}
+	if c.Admin.Port < 0 || c.Admin.Port > 65535 {
+		errs = append(errs, fmt.Errorf("admin.port: want 0-65535, got %d", c.Admin.Port))
+	}
+	if c.Server.ShutdownDelay < 0 || c.Server.ShutdownTimeout <= 0 || c.Server.ShutdownDelay >= c.Server.ShutdownTimeout {
+		errs = append(errs, errors.New("server.shutdown_delay and server.shutdown_timeout: want 0 <= delay < timeout"))
+	}
+	errs = append(errs, c.Postgres.validate("postgres"))
+	for i, r := range c.Replicas {
+		errs = append(errs, r.validate(fmt.Sprintf("replicas[%d]", i)))
+	}
+	if c.Redis.Address == "" {
+		errs = append(errs, errors.New("redis.address is required"))
+	}
+	errs = append(errs, c.PubSub.validate())
+	return errors.Join(errs...)
+}
+
+func (p Postgres) validate(key string) error {
+	var errs []error
+	if p.Host == "" || p.Database == "" || p.Username == "" {
+		errs = append(errs, fmt.Errorf("%s.host, %s.database and %s.username are required", key, key, key))
+	}
+	if p.SSLMode == "" {
+		errs = append(errs, fmt.Errorf("%s.sslmode is required (require, verify-full, ...; disable only for a local database)", key))
+	}
+	if p.MaxConns < 0 || p.StatementTimeout < 0 {
+		errs = append(errs, fmt.Errorf("%s.max_conns and %s.statement_timeout must not be negative", key, key))
 	}
 	return errors.Join(errs...)
 }
 
-// ValidateServer checks the settings needed to serve requests. It is not
-// part of Load so that commands such as "migrate" run without them.
-func (c Config) ValidateServer() error {
-	return errors.Join(c.validateAuth(), c.validateDeps(), c.validateWebhooks())
-}
-
-// validateWebhooks checks the webhooks the server receives.
-func (c Config) validateWebhooks() error {
-	var errs []error
-	// zen:webhooks-validate
-	return errors.Join(errs...)
-}
-
-// ValidateWorker checks the settings needed by the worker.
-func (c Config) ValidateWorker() error { return c.validateDeps() }
-
-// validateDeps checks the settings of the external services that the
-// server and the worker connect to.
-func (c Config) validateDeps() error {
-	var errs []error
-	if len(c.Redis.Addrs) == 0 {
-		errs = append(errs, errors.New("REDIS_ADDRS is required"))
-	}
-	if c.PubSub.ItemsTopic == "" {
-		errs = append(errs, errors.New("PUBSUB_ITEMS_TOPIC is required"))
-	}
-	if c.PubSub.Concurrency < 1 {
-		errs = append(errs, errors.New("PUBSUB_CONCURRENCY must be at least 1"))
-	}
-	// zen:subscriptions-validate
-	// zen:clients-validate
-	return errors.Join(errs...)
-}
-func (c Config) validateAuth() error {
+// ValidateAuth reports the invalid auth settings. serve calls it; the
+// worker does not authenticate, so it does not need them.
+func (c *Config) ValidateAuth() error {
 	a := c.Auth
 	if a.Disabled {
-		if c.Env == EnvProduction {
-			return errors.New("AUTH_DISABLED is not allowed when APP_ENV=production")
+		if c.Environment == EnvProduction {
+			return errors.New("auth.disabled is not allowed when environment is production")
 		}
 		return nil
 	}
 	var errs []error
-	if a.Issuer == "" {
-		errs = append(errs, errors.New("AUTH_ISSUER is required (or set AUTH_DISABLED=true outside production)"))
+	if a.IntrospectionURL == "" {
+		errs = append(errs, errors.New("auth.introspection_url is required (or auth.disabled=true for a local run)"))
+	} else if !secureURL(a.IntrospectionURL) {
+		errs = append(errs, fmt.Errorf("auth.introspection_url: want an https URL (http only for localhost), got %q", a.IntrospectionURL))
+	}
+	if a.ClientID == "" || a.ClientSecret == "" {
+		errs = append(errs, errors.New("auth.client_id and auth.client_secret are required: the introspection endpoint authenticates this service"))
 	}
 	if a.Audience == "" {
-		errs = append(errs, errors.New("AUTH_AUDIENCE is required: it stops tokens issued for other services from being accepted"))
+		errs = append(errs, errors.New("auth.audience is required: it stops tokens issued for other services from being accepted"))
 	}
-	if !secureURL(a.JWKSURL) {
-		errs = append(errs, fmt.Errorf("AUTH_JWKS_URL: want an https URL (http only for localhost), got %q", a.JWKSURL))
+	if len(a.CacheKey) < 32 {
+		errs = append(errs, errors.New("auth.cache_key: want at least 32 random bytes"))
 	}
 	return errors.Join(errs...)
 }
@@ -282,4 +302,24 @@ func (c Config) validateAuth() error {
 func secureURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))
+}
+
+func (p PubSub) validate() error {
+	var errs []error
+	if p.Publishers.GreetingSent.Topic == "" {
+		errs = append(errs, errors.New("pubsub.publishers.greeting_sent.topic is required"))
+	}
+	errs = append(errs, p.Subscribers.GreetingSent.validate("pubsub.subscribers.greeting_sent"))
+	return errors.Join(errs...)
+}
+
+func (s Subscriber) validate(key string) error {
+	var errs []error
+	if s.Topic == "" {
+		errs = append(errs, fmt.Errorf("%s.topic is required", key))
+	}
+	if s.Concurrency < 1 {
+		errs = append(errs, fmt.Errorf("%s.concurrency must be at least 1", key))
+	}
+	return errors.Join(errs...)
 }

@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package billing.v1;
+
+// The requests and responses of InternalBillingService.
+
+message InternalGreetingsRequest {}
+
+message InternalGreetingsResponse {}

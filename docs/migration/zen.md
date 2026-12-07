@@ -1,4 +1,4 @@
-# Migration: zen (`zen new`, `zen check`)
+# Migration: zen (`zen new service`)
 
 Changes to the flags, the questions and the generated output of `zen`.
 Generated projects are copied into production, so their content is a
@@ -146,3 +146,37 @@ An existing project is unaffected. To follow `main` in a project that
 requires a release, run `go get github.com/dungnh3/kitchen@main` (and the
 other kitchen modules it requires) and set `kitchen_version` in `.zen.yaml`.
 
+
+## 10. zen v2: services only, vulgen layout (2026-12)
+
+zen was rewritten to generate one thing, a gRPC + REST service server
+shaped like `vulgen-service`. See [docs/design/zen.md](../design/zen.md)
+for the decisions.
+
+Removed:
+
+| Before | Now |
+|---|---|
+| `zen new mcp` | Removed. Write MCP servers with `mcpkit` directly. |
+| `zen add client\|consumer\|job\|task\|webhook\|inbound\|domain` | Removed. Add the code by hand, following the example of each `-with` feature. |
+| `zen check`, `.zen.yaml`, managed-file headers | Removed. A generated project is plain code with nothing to keep in sync. |
+| `-auth jwks\|introspection\|none` | Removed. Services always use RFC 7662 token introspection (`auth.introspection_url`, `client_id`, `client_secret`, `audience`); `auth.disabled: true` is allowed outside production only. |
+
+Changed in the generated service:
+
+| Area | Before | Now |
+|---|---|---|
+| Layout | `internal/{bootstrap,domain,usecases,repository,producers,subscribers,...}` | vulgen's: `internal/{must,services,repositories,models,errors,middleware,consumers,scheduler,webhooks,cache}` |
+| Database | `pgx` / `mysqlx` with sqlc | gorm through `pgx/gorm` / `mysqlx/gorm`, with read replicas (`replicas` key) |
+| Migrations | `migrate` package, run by the binary | goose files in `migrations/`, run with `make migrate-up` (goose CLI) |
+| Config | flat environment variables (`caarlos0/env`) | viper with an embedded `config/default.yaml` and `KEY__SUB` variables (`POSTGRES__HOST`, `SERVER__GRPC__PORT`, ...); see the generated `docs/ENV.md` |
+| Proto | `proto/<pkg>/v1/*.proto`, items CRUD example | five flat files `proto/<snake>_{service,message,data,internal_service,internal_message}.proto`, package `<snake>.v1`, Go in `pb/`, OpenAPI in `docs/`; empty `Greetings` (`GET /greetings`) and `InternalGreetings` (`GET /internal/greetings`) |
+| Dockerfile | `Dockerfile` | `deploy/docker/Dockerfile` |
+| Make targets | `generate`, `up`, `down`, `check`, `tidy`, ... | vulgen's `gen`, `buf_gen`, `swagger_gen`, `init-db`, `migrate-*`, `mock`, `tools`, plus `run`, `run-worker`, `build`, `test`, `lint`, `breaking`, `docker` |
+| Outbox and jobs | LISTEN/NOTIFY wake-ups | polling; both drivers run on gorm (see [messaging.md](messaging.md) §3.2 and [jobs.md](jobs.md)) |
+| Tests | example tests generated | none, as in vulgen; `make mock` stays |
+
+An existing project is unaffected: it is its own code, and zen v2 has no
+command that reads it. Nothing needs to change unless the project upgrades
+`pubsub/outbox/pgx` or `jobs/pgx` / `jobs/mysql`, whose gorm APIs are
+described in their own migration guides.

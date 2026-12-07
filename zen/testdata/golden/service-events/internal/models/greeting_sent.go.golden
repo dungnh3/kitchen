@@ -1,0 +1,21 @@
+package models
+
+import (
+	"time"
+
+	"github.com/dungnh3/kitchen/pubsub"
+)
+
+// GreetingSent is published when a greeting is sent. It is an example event;
+// replace it with the events of the service.
+type GreetingSent struct {
+	Text   string    `json:"text"`
+	SentAt time.Time `json:"sent_at"`
+}
+
+// NewGreetingSent returns the message of a GreetingSent event. Set the
+// message's Key to deliver the events of one entity in order (Pub/Sub with
+// message ordering, Kafka, SQS FIFO queues).
+func NewGreetingSent(text string) (*pubsub.Message, error) {
+	return pubsub.NewJSON(GreetingSent{Text: text, SentAt: time.Now().UTC()})
+}

@@ -10,31 +10,30 @@ tool (
 )
 
 require (
-	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go {% .Versions.ProtovalidateGen %}
 {%- if .GCP %}
 	cloud.google.com/go/pubsub/v2 {% .Versions.GCPPubSub %}
-{%- end %}
-{%- if .Redis %}
-	github.com/alicebob/miniredis/v2 {% .Versions.Miniredis %}
 {%- end %}
 {%- if .SQS %}
 	github.com/aws/aws-sdk-go-v2 {% .Versions.AWS %}
 	github.com/aws/aws-sdk-go-v2/config {% .Versions.AWSConfig %}
 	github.com/aws/aws-sdk-go-v2/service/sqs {% .Versions.SQS %}
 {%- end %}
-	github.com/caarlos0/env/v11 {% .Versions.Env %}
 	github.com/dungnh3/kitchen {% .KitchenVersion %}
-{%- if not .NoAuth %}
 	github.com/dungnh3/kitchen/auth {% .KitchenVersion %}
+{%- if .Jobs %}
+	github.com/dungnh3/kitchen/jobs/{% .JobsDir %} {% .KitchenVersion %}
 {%- end %}
 {%- if .Lease %}
 	github.com/dungnh3/kitchen/lease/redis {% .KitchenVersion %}
 {%- end %}
-{%- if .SQL %}
-	github.com/dungnh3/kitchen/migrate {% .KitchenVersion %}
+{%- if .MySQL %}
+	github.com/dungnh3/kitchen/mysqlx/gorm {% .KitchenVersion %}
 {%- end %}
 	github.com/dungnh3/kitchen/otelx/prometheus {% .KitchenVersion %}
 	github.com/dungnh3/kitchen/otelx/sdk {% .KitchenVersion %}
+{%- if .Postgres %}
+	github.com/dungnh3/kitchen/pgx/gorm {% .KitchenVersion %}
+{%- end %}
 {%- if .PubSub %}
 	github.com/dungnh3/kitchen/pubsub/{% .Broker %} {% .KitchenVersion %}
 {%- end %}
@@ -44,7 +43,7 @@ require (
 {%- if .Redis %}
 	github.com/dungnh3/kitchen/ratelimit/redis {% .KitchenVersion %}
 {%- end %}
-	github.com/google/uuid {% .Versions.UUID %}
+	github.com/go-viper/mapstructure/v2 {% .Versions.Mapstructure %}
 	github.com/grpc-ecosystem/grpc-gateway/v2 {% .Versions.Gateway %}
 {%- if .Postgres %}
 	github.com/jackc/pgx/v5 {% .Versions.Pgx %}
@@ -53,17 +52,16 @@ require (
 {%- if .Redis %}
 	github.com/redis/go-redis/v9 {% .Versions.Redis %}
 {%- end %}
-{%- if .SQL %}
-	github.com/testcontainers/testcontainers-go {% .Versions.Testcontainers %}
-	github.com/testcontainers/testcontainers-go/modules/{% .DB %} {% .Versions.Testcontainers %}
-{%- end %}
+	github.com/spf13/viper {% .Versions.Viper %}
 {%- if .Kafka %}
 	github.com/twmb/franz-go {% .Versions.FranzGo %}
 {%- end %}
-	go.uber.org/goleak {% .Versions.Goleak %}
 	golang.org/x/text {% .Versions.XText %}
 	google.golang.org/genproto/googleapis/api {% .Versions.GenprotoAPI %}
 	google.golang.org/grpc {% .Versions.GRPC %}
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc {% .Versions.ProtocGenGoGRPC %}
 	google.golang.org/protobuf {% .Versions.Protobuf %}
+{%- if .SQL %}
+	gorm.io/gorm {% .Versions.Gorm %}
+{%- end %}
 )

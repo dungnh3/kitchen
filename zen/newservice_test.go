@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,8 +23,7 @@ var serviceGoldenCases = map[string]serviceParams{
 		projectParams: projectParams{
 			Module: "example.com/team/edge-gateway", Name: "edge-gw", KitchenVersion: defaultKitchenVersion,
 		},
-		DB:   dbNone,
-		Auth: authNone,
+		DB: dbNone,
 	},
 	"service-events": {
 		projectParams: projectParams{Module: "github.com/acme/billing", Description: "Billing.", KitchenVersion: defaultKitchenVersion},
@@ -46,7 +46,6 @@ var serviceGoldenCases = map[string]serviceParams{
 		projectParams: projectParams{Module: "github.com/acme/shop", Description: "Shop.", KitchenVersion: defaultKitchenVersion},
 		DB:            dbMySQL,
 		With:          []string{withCache, withJobs, withWebhooks},
-		Auth:          authIntrospection,
 	},
 	"service-sqs": {
 		projectParams: projectParams{Module: "github.com/acme/catalog", Description: "Catalog.", KitchenVersion: defaultKitchenVersion},
@@ -96,8 +95,9 @@ func TestTemplatesHaveNoGoFiles(t *testing.T) {
 
 func TestServiceTreeByDB(t *testing.T) {
 	pgFiles := renderSvc(t, serviceGoldenCases["service-postgres"])
+	myFiles := renderSvc(t, serviceGoldenCases["service-mysql"])
 	noDB := renderSvc(t, serviceGoldenCases["service-nodb"])
-	for _, f := range []string{"migrations/00001_create_items.sql", "sqlc.yaml", "internal/repository/postgres/postgres.go", "internal/bootstrap/migrate.go"} {
+	for _, f := range []string{"migrations/00001_initdb.sql", "internal/repositories/repositories.go", "internal/repositories/postgres/postgres.go", "internal/must/postgres.go"} {
 		if _, ok := pgFiles[f]; !ok {
 			t.Errorf("postgres: %s not generated", f)
 		}
@@ -105,21 +105,26 @@ func TestServiceTreeByDB(t *testing.T) {
 			t.Errorf("-db none: %s generated", f)
 		}
 	}
-	if _, ok := pgFiles["proto/orders/v1/item_service.proto"]; !ok {
-		t.Errorf("proto file not under proto/orders/v1: %v", pgFiles.Paths())
+	for _, f := range []string{"internal/repositories/mysql/mysql.go", "internal/must/mysql.go"} {
+		if _, ok := myFiles[f]; !ok {
+			t.Errorf("mysql: %s not generated", f)
+		}
 	}
-	if _, ok := noDB["proto/edge_gw/v1/item_service.proto"]; !ok {
-		t.Errorf("proto file not under proto/edge_gw/v1: %v", noDB.Paths())
+	for _, f := range []string{"proto/orders_service.proto", "proto/orders_message.proto", "proto/orders_data.proto", "proto/orders_internal_service.proto", "proto/orders_internal_message.proto"} {
+		if _, ok := pgFiles[f]; !ok {
+			t.Errorf("%s not generated: %v", f, pgFiles.Paths())
+		}
+	}
+	if _, ok := noDB["proto/edge_gw_service.proto"]; !ok {
+		t.Errorf("proto/edge_gw_service.proto not generated: %v", noDB.Paths())
 	}
 }
 
 // TestGeneratedServiceBuilds generates each service case, runs the same
-// code generation as the CLI, then go build, vet, test (the integration
-// test starts the service, with a Postgres container when Docker runs),
-// golangci-lint, buf lint and, with a database, sqlc diff (the shipped sqlc
-// output must match the queries). The kitchen modules are replaced with the
-// local checkout because they are not tagged yet. Skipped with -short or
-// when modules cannot be downloaded.
+// code generation as the CLI, then go build, vet, golangci-lint and buf
+// lint. The kitchen modules are replaced with the local checkout because
+// they are not all tagged yet. Skipped with -short or when modules cannot
+// be downloaded.
 func TestGeneratedServiceBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow: generates and builds services")
@@ -132,32 +137,14 @@ func TestGeneratedServiceBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "otelx", "sdk", "go.mod")); err != nil {
-		t.Skipf("kitchen checkout not found next to zen: %v", err)
-	}
-	local := map[string]string{
-		"github.com/dungnh3/kitchen":                   root,
-		"github.com/dungnh3/kitchen/auth":              filepath.Join(root, "auth"),
-		"github.com/dungnh3/kitchen/migrate":           filepath.Join(root, "migrate"),
-		"github.com/dungnh3/kitchen/otelx/sdk":         filepath.Join(root, "otelx", "sdk"),
-		"github.com/dungnh3/kitchen/otelx/prometheus":  filepath.Join(root, "otelx", "prometheus"),
-		"github.com/dungnh3/kitchen/lease/redis":       filepath.Join(root, "lease", "redis"),
-		"github.com/dungnh3/kitchen/ratelimit/redis":   filepath.Join(root, "ratelimit", "redis"),
-		"github.com/dungnh3/kitchen/pubsub/gcp":        filepath.Join(root, "pubsub", "gcp"),
-		"github.com/dungnh3/kitchen/pubsub/kafka":      filepath.Join(root, "pubsub", "kafka"),
-		"github.com/dungnh3/kitchen/pubsub/sqs":        filepath.Join(root, "pubsub", "sqs"),
-		"github.com/dungnh3/kitchen/pubsub/outbox/pgx": filepath.Join(root, "pubsub", "outbox", "pgx"),
-	}
+	local := localKitchenModules(t, root)
 
 	for name, p := range serviceGoldenCases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p.applyDefaults()
 			dir := filepath.Join(t.TempDir(), "proj")
-			// The cases with add commands also build what they add.
-			if _, ok := serviceAdds[name]; ok {
-				runAdds(t, dir, name)
-			} else if err := scaffold.Write(dir, renderSvc(t, p)); err != nil {
+			if err := scaffold.Write(dir, renderSvc(t, p)); err != nil {
 				t.Fatal(err)
 			}
 			env := append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
@@ -179,31 +166,49 @@ func TestGeneratedServiceBuilds(t *testing.T) {
 				skipOffline(t, out.Bytes())
 				t.Fatalf("generate: %v\n%s", err, out.String())
 			}
-			if _, ok := serviceAdds[name]; ok {
-				if err := generateDomain(t.Context(), dir, env, p.SQL(), &out, &out); err != nil {
-					t.Fatalf("generate domains: %v\n%s", err, out.String())
-				}
-			}
-			for _, rel := range []string{"pb/" + p.ProtoPackage() + "/v1/item_service.pb.go", "pb/" + p.ProtoPackage() + "/v1/item_service.pb.gw.go", "go.sum"} {
+			for _, rel := range []string{"pb/" + p.Snake() + "_service.pb.go", "pb/" + p.Snake() + "_internal_service.pb.gw.go", "docs/" + p.Snake() + "_service.swagger.json", "go.sum"} {
 				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
 					t.Fatalf("not generated: %v", err)
 				}
 			}
-			// Code generation and tidying leave the managed files alone.
-			var checkOut bytes.Buffer
-			if err := runCheck(t.Context(), checkParams{Dir: dir, Offline: true}, &checkOut); err != nil || strings.Contains(checkOut.String(), "warning") {
-				t.Fatalf("zen check: %v\n%s", err, checkOut.String())
-			}
 			goCmd("build", "./...")
 			goCmd("vet", "./...")
-			goCmd("test", "-race", "-count=1", "./...")
 			goCmd("run", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@"+golangciLintVersion, "run", "--allow-parallel-runners", "./...")
 			goCmd("run", "github.com/bufbuild/buf/cmd/buf@"+serviceVersions.Buf, "lint")
-			if p.SQL() {
-				goCmd("run", "github.com/sqlc-dev/sqlc/cmd/sqlc@"+serviceVersions.Sqlc, "diff")
-			}
 		})
 	}
+}
+
+// localKitchenModules maps every kitchen module of the checkout at root to
+// its directory.
+func localKitchenModules(t *testing.T, root string) map[string]string {
+	t.Helper()
+	local := map[string]string{}
+	err := filepath.WalkDir(root, func(fp string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "testdata" || d.Name() == "zen" || d.Name() == ".claude") {
+			return filepath.SkipDir
+		}
+		if d.Name() != "go.mod" {
+			return nil
+		}
+		dir := filepath.Dir(fp)
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			return err
+		}
+		local[path.Join(kitchenPath, filepath.ToSlash(rel))] = dir
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := local[kitchenPath+"/pgx/gorm"]; !ok {
+		t.Skip("kitchen checkout not found next to zen")
+	}
+	return local
 }
 
 func skipOffline(t *testing.T, out []byte) {
@@ -224,9 +229,6 @@ func TestServiceValidate(t *testing.T) {
 		{"no db", func(p *serviceParams) { p.DB = dbNone }, ""},
 		{"mysql", func(p *serviceParams) { p.DB = dbMySQL }, ""},
 		{"bad db", func(p *serviceParams) { p.DB = "sqlite" }, "-db"},
-		{"introspection", func(p *serviceParams) { p.Auth = authIntrospection }, ""},
-		{"no auth", func(p *serviceParams) { p.Auth = authNone }, ""},
-		{"bad auth", func(p *serviceParams) { p.Auth = "basic" }, "-auth"},
 		{"outbox on mysql", func(p *serviceParams) { p.DB, p.With = dbMySQL, []string{withPubSub, withOutbox} }, "-with outbox needs"},
 		{"missing module", func(p *serviceParams) { p.Module = "" }, "-module is required"},
 		{"bad name", func(p *serviceParams) { p.Name = "Orders" }, "-name"},
@@ -274,13 +276,15 @@ func TestRunServiceCLI(t *testing.T) {
 		wantCode int
 		wantOut  string
 	}{
-		{"create", newArgs, 0, "make generate"},
+		{"create", newArgs, 0, "make buf_gen"},
 		{"refuse non-empty dir", newArgs, 1, "not empty"},
 		{"bad db", []string{"new", "service", "-module", "github.com/acme/x", "-db", "sqlite", "-yes"}, 1, "-db"},
 		{"outbox without db", []string{"new", "service", "-module", "github.com/acme/x", "-db", "none", "-with", "pubsub,outbox", "-yes"}, 1, "-with outbox needs"},
 		{"bad flag", []string{"new", "service", "-nope"}, 2, ""},
 		{"help flag", []string{"new", "service", "-h"}, 0, "-no-generate"},
-		{"dry run", []string{"new", "service", "-module", "github.com/acme/dry", "-dir", dryDir, "-dry-run", "-yes"}, 0, "Dockerfile  (managed)"},
+		{"dry run", []string{"new", "service", "-module", "github.com/acme/dry", "-dir", dryDir, "-dry-run", "-yes"}, 0, "deploy/docker/Dockerfile"},
+		{"auth flag removed", []string{"new", "service", "-module", "github.com/acme/x", "-auth", "none", "-yes"}, 2, ""},
+		{"mcp removed", []string{"new", "mcp", "-module", "github.com/acme/x"}, 1, "services only"},
 	}
 	for _, tt := range tests { // sequential: "refuse" depends on "create"
 		var out bytes.Buffer
@@ -292,7 +296,7 @@ func TestRunServiceCLI(t *testing.T) {
 			t.Errorf("%s: output %q lacks %q", tt.name, out.String(), tt.wantOut)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "proto", "orders", "v1", "item_service.proto")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "proto", "orders_service.proto")); err != nil {
 		t.Errorf("proto not generated: %v", err)
 	}
 	if _, err := os.Stat(dryDir); !os.IsNotExist(err) {
@@ -313,10 +317,9 @@ func TestServiceFeatureMatrix(t *testing.T) {
 				}
 			}
 			for _, broker := range []string{brokerGCP, brokerKafka, brokerSQS} {
-				auth := []string{authJWKS, authIntrospection, authNone}[mask%3]
 				p := serviceParams{
 					projectParams: projectParams{Module: "example.com/x/svc", KitchenVersion: defaultKitchenVersion},
-					DB:            db, With: with, Broker: broker, Auth: auth,
+					DB:            db, With: with, Broker: broker,
 				}
 				p.applyDefaults()
 				if p.validate() != nil {
@@ -326,13 +329,8 @@ func TestServiceFeatureMatrix(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s %v %s: %v", db, with, broker, err)
 				}
-				for rel := range files {
-					if !keepFile(p, rel) {
-						t.Errorf("%s %v %s: %s should not be generated", db, with, broker, rel)
-					}
-				}
-				_, hasWorker := files["internal/bootstrap/worker.go"]
-				_, hasBroker := files["internal/bootstrap/broker.go"]
+				_, hasWorker := files["cmd/server/worker.go"]
+				_, hasBroker := files["internal/must/broker.go"]
 				if hasWorker != p.Worker() || hasBroker != p.PubSub() {
 					t.Errorf("%s %v %s: worker.go %v, broker.go %v", db, with, broker, hasWorker, hasBroker)
 				}

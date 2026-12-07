@@ -1,0 +1,49 @@
+package middleware
+
+import (
+	"fmt"
+
+	"github.com/dungnh3/kitchen/errs"
+	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/ratelimit"
+
+	"example.com/team/edge-gateway/config"
+	"example.com/team/edge-gateway/internal/must"
+)
+
+// RateLimitPolicy returns the rules of the service. Tune the numbers to the
+// real traffic of the service before relying on them in production.
+//
+// The default applies to every method without its own policy, with one set
+// of buckets per caller shared by all of them. To give a method its own
+// buckets, add it to the map keyed by its gRPC full method name, e.g.:
+//
+//	pb.EdgeGwService_Greetings_FullMethodName: {Limits: []ratelimit.Limit{
+//		{Rule: ratelimit.Rule{Rate: 30, Per: time.Minute}, By: ratelimit.ByUser},
+//		{Rule: ratelimit.Rule{Rate: 100, Per: time.Minute}, By: ratelimit.ByIP},
+//	}},
+func RateLimitPolicy() (def ratelimit.Policy, methods map[string]ratelimit.Policy) {
+	return ratelimit.Policy{Limits: ratelimit.DefaultLimits()}, map[string]ratelimit.Policy{}
+}
+
+// RateLimit returns the limiter of the server. The caller is the verified
+// user, else the device or the client IP; the buckets are per instance.
+func RateLimit(cfg config.RateLimit, deps *must.Dependencies, errh *errs.Handler, logger *log.Logger) (*ratelimit.Limiter, error) {
+	def, methods := RateLimitPolicy()
+	rlCfg := ratelimit.Config{
+		Default:       &def,
+		Policies:      methods,
+		Skip:          PublicMethods(),
+		Exempt:        cfg.Whitelist,
+		DryRun:        cfg.DryRun,
+		Disabled:      !cfg.Enabled,
+		Errors:        errh,
+		Logger:        logger,
+		MeterProvider: deps.Telemetry.MeterProvider(),
+	}
+	limiter, err := ratelimit.New(rlCfg)
+	if err != nil {
+		return nil, fmt.Errorf("rate limit: %w", err)
+	}
+	return limiter, nil
+}

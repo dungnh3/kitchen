@@ -1,7 +1,7 @@
-# Code generation: make generate. The plugins are "tool" dependencies in
-# go.mod, so their versions match the runtime libraries.
+# Code generation: make gen. The plugins are "tool" dependencies in go.mod,
+# so their versions match the runtime libraries. Go code goes to pb/, the
+# OpenAPI documents to docs/.
 version: v2
-clean: true
 managed:
   enabled: true
   disable:
@@ -10,8 +10,9 @@ managed:
     - file_option: go_package
       module: buf.build/googleapis/googleapis
   override:
-    - file_option: go_package_prefix
-      value: {% .Module %}/pb
+    # Every file of proto/ is one Go package, "pb".
+    - file_option: go_package
+      value: {% .Module %}/pb;pb
 plugins:
   - local: [go, tool, protoc-gen-go]
     out: pb
@@ -23,4 +24,5 @@ plugins:
     out: pb
     opt: paths=source_relative
   - local: [go, tool, protoc-gen-openapiv2]
-    out: pb/openapi
+    out: docs
+    opt: json_names_for_fields=false

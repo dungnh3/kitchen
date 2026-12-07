@@ -1,0 +1,89 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/pubsub"
+	"github.com/dungnh3/kitchen/server"
+
+	"github.com/acme/notify/config"
+	"github.com/acme/notify/internal/consumers"
+	"github.com/acme/notify/internal/must"
+)
+
+// runWorker does the background work until ctx is cancelled, then stops
+// gracefully:
+//   - consumes GreetingSent events (internal/consumers);
+//   - serves the probes, metrics and pprof on admin.port when it is set.
+func runWorker(ctx context.Context, cfg *config.Config, logger *log.Logger) (err error) {
+	deps, err := must.InitDependencies(ctx, cfg, logger, version)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, deps.Close(ctx)) }()
+
+	var runners []func(context.Context) error
+
+	// subscribe consumes the subscription s with h.
+	subscribe := func(s config.Subscriber, h pubsub.Handler) error {
+		src, err := deps.Broker.Source(s.Topic, s.Subscription)
+		if err != nil {
+			return err
+		}
+		sub, err := pubsub.NewSubscriber(src, h,
+			pubsub.WithConcurrency(s.Concurrency),
+			pubsub.WithLogger(logger),
+			pubsub.WithMaxDeliveryAttempts(cfg.PubSub.MaxDeliveryAttempts),
+			pubsub.WithDeadLetter(pubsub.DeadLetterTo(deps.Broker, s.DeadLetterTopic)),
+		)
+		if err != nil {
+			return err
+		}
+		runners = append(runners, sub.Run)
+		return nil
+	}
+	if err := subscribe(cfg.PubSub.Subscribers.GreetingSent, consumers.NewGreetingSent(logger).Handler()); err != nil {
+		return fmt.Errorf("greeting sent consumer: %w", err)
+	}
+
+	if addr := cfg.Admin.Addr(); addr != "" {
+		admin := server.NewAdmin(addr, append(deps.AdminOptions(),
+			server.WithAdminChecks(deps.Checks()...),
+			server.WithAdminLogger(logger),
+			server.WithAdminVersion(version),
+		)...)
+		runners = append(runners, admin.Run)
+	}
+	logger.InfoContext(ctx, "worker started")
+	err = runAll(ctx, runners...)
+	logger.InfoContext(ctx, "worker stopped")
+	return err
+}
+
+// runAll runs every runner until ctx is cancelled or one of them fails,
+// which cancels the others. It returns after all of them have returned.
+func runAll(ctx context.Context, runners ...func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	for _, run := range runners {
+		wg.Go(func() {
+			if err := run(ctx); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+				cancel()
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}

@@ -1,0 +1,72 @@
+// Package mysql implements repositories.Repository on MySQL through gorm.
+package mysql
+
+import (
+	"context"
+
+	mysqlxgorm "github.com/dungnh3/kitchen/mysqlx/gorm"
+	"gorm.io/gorm"
+
+	"github.com/acme/shop/internal/repositories"
+)
+
+// Queries implements repositories.Repository. Add the queries of the
+// service as methods, with their models in internal/models.
+type Queries struct {
+	db *gorm.DB
+}
+
+var _ repositories.Repository = (*Queries)(nil)
+
+// New returns the repository on db.
+func New(db *gorm.DB) *Queries {
+	return &Queries{db: db}
+}
+
+// Ping implements repositories.Repository.
+func (q *Queries) Ping(ctx context.Context) error {
+	sqlDB, err := q.db.DB()
+	if err != nil {
+		return err
+	}
+	return mysqlxgorm.MapError(sqlDB.PingContext(ctx))
+}
+
+// Transaction implements repositories.Repository. Inside fn, every query
+// runs in the transaction on the primary.
+func (q *Queries) Transaction(ctx context.Context, fn func(repositories.Repository) error) error {
+	return q.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(q.withTx(tx))
+	})
+}
+
+func (q *Queries) withTx(tx *gorm.DB) *Queries {
+	c := *q
+	c.db = tx
+	return &c
+}
+
+// ReadDB is the handle of reads: outside a transaction they go to a
+// replica, which may lag behind the primary.
+func (q *Queries) ReadDB(ctx context.Context) *gorm.DB { return q.db.WithContext(ctx) }
+
+// WriteDB is the handle of writes, and of reads that must see the latest
+// writes: it always uses the primary.
+func (q *Queries) WriteDB(ctx context.Context) *gorm.DB {
+	return mysqlxgorm.Primary(q.db.WithContext(ctx))
+}
+
+// ApplySorts adds the ORDER BY terms to db.
+func ApplySorts(db *gorm.DB, sorts ...repositories.Sort) *gorm.DB {
+	for _, s := range sorts {
+		if s.Field == "" {
+			continue
+		}
+		dir := " ASC"
+		if s.Desc {
+			dir = " DESC"
+		}
+		db = db.Order(s.Field + dir)
+	}
+	return db
+}

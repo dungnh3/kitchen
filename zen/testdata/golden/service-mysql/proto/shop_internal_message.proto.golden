@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package shop.v1;
+
+// The requests and responses of InternalShopService.
+
+message InternalGreetingsRequest {}
+
+message InternalGreetingsResponse {}

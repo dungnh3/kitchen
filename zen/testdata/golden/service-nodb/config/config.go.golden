@@ -1,163 +1,209 @@
-// Package config loads the service configuration from environment variables.
+// Package config loads the configuration of edge-gw.
+//
+// The defaults are in default.yaml, embedded in the binary. Every key can be
+// overridden by an environment variable: the key in upper case with "__"
+// between the levels, for example SERVER__GRPC__PORT or POSTGRES__PASSWORD.
+// Lists are comma-separated (RATE_LIMIT__WHITELIST=ip:10.0.0.0/8,user:qa).
+//
+// Logging is configured separately by LOG_LEVEL, LOG_FORMAT, LOG_SCHEMA and
+// LOG_OUTPUT, and telemetry by the standard OTEL_* variables
+// (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SDK_DISABLED, ...).
 package config
 
 import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
 	"time"
 
-	"github.com/caarlos0/env/v11"
-	"github.com/dungnh3/kitchen/webhook"
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/spf13/viper"
 )
 
-// EnvProduction is the APP_ENV value of production deployments. Unsafe
-// settings are refused there.
+//go:embed default.yaml
+var defaultConfig []byte
+
+// EnvProduction is the environment of production deployments. Unsafe
+// settings such as auth.disabled are refused there.
 const EnvProduction = "production"
 
-// Config is the service configuration. Logging is configured separately by
-// LOG_LEVEL, LOG_FORMAT, LOG_SCHEMA and LOG_OUTPUT, and telemetry by the standard OTEL_*
-// variables (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SDK_DISABLED, ...).
+// Config is the configuration of the service.
 type Config struct {
-	// Env names the deployment: development, staging, production, ...
-	Env string `env:"APP_ENV" envDefault:"development"`
+	// Environment names the deployment: local, dev, staging, production.
+	Environment string `mapstructure:"environment"`
+	// ReflectionEnabled registers gRPC server reflection (for grpcurl).
+	ReflectionEnabled bool `mapstructure:"reflection_enabled"`
 
-	GRPCAddr string `env:"GRPC_ADDR" envDefault:":10000"`
-	HTTPAddr string `env:"HTTP_ADDR" envDefault:":8080"`
-	// AdminAddr enables the admin port (/livez, /readyz with details,
-	// /version, /metrics, /debug/pprof/). Never expose it publicly.
-	AdminAddr string `env:"ADMIN_ADDR"`
-	// GRPCReflection registers gRPC server reflection (for grpcurl).
-	GRPCReflection bool `env:"GRPC_REFLECTION"`
+	Server Server `mapstructure:"server"`
+	Admin  Admin  `mapstructure:"admin"`
 
+	Auth      Auth      `mapstructure:"auth"`
+	RateLimit RateLimit `mapstructure:"rate_limit"`
+}
+
+// Server configures the gRPC and REST listeners.
+type Server struct {
+	GRPC Listen `mapstructure:"grpc"`
+	HTTP Listen `mapstructure:"http"`
 	// ShutdownDelay keeps serving after the server is marked not ready, so
 	// load balancers stop routing to it first. It is part of ShutdownTimeout.
-	ShutdownDelay   time.Duration `env:"SHUTDOWN_DELAY" envDefault:"5s"`
-	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"30s"`
-
+	ShutdownDelay   time.Duration `mapstructure:"shutdown_delay"`
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
 	// TrustedProxies lists the CIDRs of every proxy hop in front of the
 	// service (load balancer, ingress); it decides the client IP used by
 	// rate limits. Empty trusts no X-Forwarded-For header.
-	TrustedProxies []string `env:"TRUSTED_PROXIES"`
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
 	// ErrorDomain is the ErrorInfo.domain of API errors (AIP-193).
-	ErrorDomain string    `env:"ERROR_DOMAIN" envDefault:"edge-gw"`
-	RateLimit   RateLimit `envPrefix:"RATE_LIMIT_"`
-	Clients     Clients
-	Webhooks    Webhooks
+	ErrorDomain string `mapstructure:"error_domain"`
 }
 
-// Clients configures the gRPC services this service calls. "zen add
-// client" adds one above "zen:clients"; its variables start with its name,
-// for example BILLING_ADDR.
-type Clients struct {
-	// zen:clients
+// Listen is a listening address.
+type Listen struct {
+	Host string `mapstructure:"host"`
+	Port int    `mapstructure:"port"`
 }
 
-// Client configures the connection to a gRPC service (see
-// github.com/dungnh3/kitchen/grpcx).
-type Client struct {
-	// Addr is the target, host:port or dns:///host:port. Point it at a
-	// headless Kubernetes service so that calls spread over every pod.
-	Addr string `env:"ADDR"`
-	// Timeout is the deadline of calls that have none of their own.
-	Timeout time.Duration `env:"TIMEOUT" envDefault:"10s"`
-	// Insecure sends the calls in plaintext. Use it only behind a service
-	// mesh that does mTLS, or for a local server.
-	Insecure bool `env:"INSECURE"`
-	// CAFile is a PEM file of the CAs that sign the server's certificate;
-	// empty means the system roots.
-	CAFile string `env:"CA_FILE"`
+// Addr returns host:port.
+func (l Listen) Addr() string { return net.JoinHostPort(l.Host, strconv.Itoa(l.Port)) }
+
+// Admin configures the private admin port: /livez, /readyz with details,
+// /version, /metrics and /debug/pprof/. Never expose it publicly.
+type Admin struct {
+	// Port 0 turns the admin port off.
+	Port int `mapstructure:"port"`
 }
 
-// Webhooks configures the webhooks this service receives. "zen add webhook"
-// adds one above "zen:webhooks"; its variables start with its name, for
-// example BILLING_WEBHOOK_SECRET.
-type Webhooks struct {
-	// zen:webhooks
-}
-
-// Webhook configures one webhook receiver (see
-// github.com/dungnh3/kitchen/webhook).
-type Webhook struct {
-	// Secrets verify the sender's signatures: "whsec_..." secrets or
-	// "whpk_..." public keys, comma-separated. Give the old and the new one
-	// while the sender rotates.
-	Secrets []string `env:"SECRET"`
-}
-
-// Validate reports the invalid settings of w; prefix is the prefix of its
-// variables, for example BILLING_WEBHOOK_.
-func (w Webhook) Validate(prefix string) error {
-	if len(w.Secrets) == 0 {
-		return fmt.Errorf("%sSECRET is required", prefix)
+// Addr returns the admin address, or "" when the admin port is off.
+func (a Admin) Addr() string {
+	if a.Port == 0 {
+		return ""
 	}
-	if _, err := webhook.NewVerifier(webhook.VerifierConfig{Secrets: w.Secrets}); err != nil {
-		return fmt.Errorf("%sSECRET: %w", prefix, err)
-	}
-	return nil
+	return net.JoinHostPort("", strconv.Itoa(a.Port))
 }
 
-// Validate reports the invalid settings of c; prefix is the prefix of its
-// variables, for example BILLING_.
-func (c Client) Validate(prefix string) error {
-	var errs []error
-	if c.Addr == "" {
-		errs = append(errs, fmt.Errorf("%sADDR is required", prefix))
-	}
-	if c.Timeout < 0 {
-		errs = append(errs, fmt.Errorf("%sTIMEOUT must not be negative", prefix))
-	}
-	if c.Insecure && c.CAFile != "" {
-		errs = append(errs, fmt.Errorf("%sINSECURE and %sCA_FILE are exclusive", prefix, prefix))
-	}
-	return errors.Join(errs...)
+// Auth configures bearer-token authentication. Every method, except the
+// health service, needs an opaque token that the authorization server's
+// RFC 7662 introspection endpoint reports active for Audience.
+type Auth struct {
+	// Disabled turns authentication off for local runs. It is refused when
+	// environment is production.
+	Disabled bool `mapstructure:"disabled"`
+	// IntrospectionURL is the introspection endpoint, for example
+	// https://idp.example.com/oauth2/introspect.
+	IntrospectionURL string `mapstructure:"introspection_url"`
+	// ClientID and ClientSecret authenticate this service to the endpoint
+	// (HTTP Basic).
+	ClientID     string `mapstructure:"client_id"`
+	ClientSecret string `mapstructure:"client_secret"`
+	// Issuer, when set, must equal the iss of every introspection response.
+	Issuer   string `mapstructure:"issuer"`
+	Audience string `mapstructure:"audience"`
 }
 
-// RateLimit configures the per-caller rate limits.
+// RateLimit configures the per-caller rate limits. The limits themselves
+// are in internal/middleware/ratelimit.go.
 type RateLimit struct {
-	Disabled bool `env:"DISABLED"`
+	Enabled bool `mapstructure:"enabled"`
 	// DryRun counts and logs but never rejects.
-	DryRun bool `env:"DRY_RUN"`
-	// Exempt lists identities that are never limited: user:<id>,
+	DryRun bool `mapstructure:"dry_run"`
+	// Whitelist lists identities that are never limited: user:<id>,
 	// ip:<address> or ip:<CIDR>.
-	Exempt []string `env:"EXEMPT"`
+	Whitelist []string `mapstructure:"whitelist"`
 }
 
-// Load reads and validates the configuration from the environment.
-func Load() (Config, error) { return load(env.Options{}) }
+// Load reads default.yaml and the environment, and validates the result.
+func Load() (*Config, error) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	if err := v.ReadConfig(bytes.NewReader(defaultConfig)); err != nil {
+		return nil, fmt.Errorf("config: read default.yaml: %w", err)
+	}
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "__"))
+	v.AutomaticEnv()
 
-func load(opts env.Options) (Config, error) {
-	c, err := env.ParseAsWithOptions[Config](opts)
+	cfg := &Config{}
+	err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
+		mapstructure.StringToTimeDurationHookFunc(),
+		jsonToSlice,
+		mapstructure.StringToSliceHookFunc(","),
+	)))
 	if err != nil {
-		return c, err
+		return nil, fmt.Errorf("config: %w", err)
 	}
-	return c, c.validate()
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	return cfg, nil
 }
 
-func (c Config) validate() error {
+// jsonToSlice decodes an environment variable holding a JSON array of
+// objects, such as REPLICAS, into a list of structs.
+func jsonToSlice(from, to reflect.Type, data any) (any, error) {
+	s, ok := data.(string)
+	if !ok || from.Kind() != reflect.String || to.Kind() != reflect.Slice || to.Elem().Kind() != reflect.Struct {
+		return data, nil
+	}
+	if strings.TrimSpace(s) == "" {
+		return []map[string]any{}, nil
+	}
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, fmt.Errorf("want a JSON array of objects: %w", err)
+	}
+	return out, nil
+}
+
+// Validate reports the invalid settings.
+func (c *Config) Validate() error {
 	var errs []error
-	if c.ShutdownDelay < 0 || c.ShutdownTimeout <= 0 || c.ShutdownDelay >= c.ShutdownTimeout {
-		errs = append(errs, errors.New("SHUTDOWN_DELAY and SHUTDOWN_TIMEOUT: want 0 <= delay < timeout"))
+	for name, l := range map[string]Listen{"server.grpc": c.Server.GRPC, "server.http": c.Server.HTTP} {
+		if l.Port <= 0 || l.Port > 65535 {
+			errs = append(errs, fmt.Errorf("%s.port: want 1-65535, got %d", name, l.Port))
+		}
+	}
+	if c.Admin.Port < 0 || c.Admin.Port > 65535 {
+		errs = append(errs, fmt.Errorf("admin.port: want 0-65535, got %d", c.Admin.Port))
+	}
+	if c.Server.ShutdownDelay < 0 || c.Server.ShutdownTimeout <= 0 || c.Server.ShutdownDelay >= c.Server.ShutdownTimeout {
+		errs = append(errs, errors.New("server.shutdown_delay and server.shutdown_timeout: want 0 <= delay < timeout"))
 	}
 	return errors.Join(errs...)
 }
 
-// ValidateServer checks the settings needed to serve requests. It is not
-// part of Load so that commands such as "migrate" run without them.
-func (c Config) ValidateServer() error {
-	return errors.Join(c.validateDeps(), c.validateWebhooks())
-}
-
-// validateWebhooks checks the webhooks the server receives.
-func (c Config) validateWebhooks() error {
+// ValidateAuth reports the invalid auth settings. serve calls it; the
+// worker does not authenticate, so it does not need them.
+func (c *Config) ValidateAuth() error {
+	a := c.Auth
+	if a.Disabled {
+		if c.Environment == EnvProduction {
+			return errors.New("auth.disabled is not allowed when environment is production")
+		}
+		return nil
+	}
 	var errs []error
-	// zen:webhooks-validate
+	if a.IntrospectionURL == "" {
+		errs = append(errs, errors.New("auth.introspection_url is required (or auth.disabled=true for a local run)"))
+	} else if !secureURL(a.IntrospectionURL) {
+		errs = append(errs, fmt.Errorf("auth.introspection_url: want an https URL (http only for localhost), got %q", a.IntrospectionURL))
+	}
+	if a.ClientID == "" || a.ClientSecret == "" {
+		errs = append(errs, errors.New("auth.client_id and auth.client_secret are required: the introspection endpoint authenticates this service"))
+	}
+	if a.Audience == "" {
+		errs = append(errs, errors.New("auth.audience is required: it stops tokens issued for other services from being accepted"))
+	}
 	return errors.Join(errs...)
 }
 
-// validateDeps checks the settings of the external services that the
-// server and the worker connect to.
-func (c Config) validateDeps() error {
-	var errs []error
-	// zen:clients-validate
-	return errors.Join(errs...)
+// secureURL reports whether s is an https URL, or an http URL of localhost.
+func secureURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))
 }

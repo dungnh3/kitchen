@@ -1,7 +1,0 @@
-// Package usecases holds what the service does: one type per domain (for
-// example Items) whose methods are the use cases the handlers call. It
-// depends only on internal/domain and on the interfaces in ports.go, which
-// the adapters implement: internal/repository for storage{% if and .PubSub (not .Outbox) %}, internal/producers for events{% end %}.
-// Keep it free of gRPC, SQL, brokers and generated code, so the use cases
-// run in tests with in-memory adapters.
-package usecases

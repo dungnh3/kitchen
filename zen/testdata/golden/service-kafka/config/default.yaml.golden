@@ -1,0 +1,57 @@
+# Defaults of notify. Override any key with an environment variable: the
+# key in upper case with "__" between the levels, e.g. SERVER__GRPC__PORT.
+# Every key must be listed here, or its environment variable is ignored.
+
+# =====================
+# Values that MUST be set per environment
+# =====================
+environment: local  # local, dev, staging, production
+
+# Token introspection (RFC 7662). disabled is refused in production.
+auth:
+  disabled: false
+  introspection_url: ""
+  client_id: ""
+  client_secret: ""
+  issuer: ""
+  audience: ""
+
+pubsub:
+  brokers: []                # host:port, comma-separated in the environment
+  tls: true                  # false only for a local broker
+  max_delivery_attempts: 5
+  publishers:
+    greeting_sent:
+      topic: notify-greeting-sent
+  subscribers:
+    greeting_sent:
+      topic: notify-greeting-sent
+      subscription: notify-worker
+      dead_letter_topic: notify-greeting-sent.dlq
+      concurrency: 10
+
+# =====================
+# Defaults (change them or keep them)
+# =====================
+reflection_enabled: false
+
+server:
+  grpc:
+    host: ""
+    port: 10000
+  http:
+    host: ""
+    port: 8080
+  shutdown_delay: 5s
+  shutdown_timeout: 30s
+  trusted_proxies: []  # CIDRs of the proxies in front of the service
+  error_domain: notify
+
+admin:
+  port: 0  # 0: off. Never expose it publicly.
+
+# Rules are in internal/middleware/ratelimit.go.
+rate_limit:
+  enabled: true
+  dry_run: false  # true: never block, only log requests that would be limited
+  whitelist: []   # e.g. ip:10.0.0.0/8,user:qa-1

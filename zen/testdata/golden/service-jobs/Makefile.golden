@@ -1,26 +1,94 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 IMAGE   ?= mailer
 
-# Code generators and the linter run at pinned versions with "go run", so
-# nothing has to be installed. The protoc plugins are "tool" deps in go.mod.
+# The local database of compose.yaml ("make init-db").
+DB_HOST     ?= 127.0.0.1
+DB_PORT     ?= 5432
+DB_USER     ?= mailer
+DB_PASSWORD ?= secret
+DB_NAME     ?= mailer
+DB_SSL      ?= disable
+DB_URL      ?= postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)?sslmode=$(DB_SSL)
+MIGRATIONS_DIR := ./migrations
+
+DOCS_DIR := ./docs
+FILES     = $(wildcard $(DOCS_DIR)/*_service.swagger.json)
+
+# Go tools run at pinned versions with "go run", so nothing has to be
+# installed; the protoc plugins are "tool" dependencies in go.mod. redocly
+# (npm i -g @redocly/cli) renders the OpenAPI documents.
 BUF           := go run github.com/bufbuild/buf/cmd/buf@v1.75.0
-SQLC          := go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-ZEN           := go run github.com/dungnh3/kitchen/zen@v0.1.0
+MOCKERY       := go run github.com/vektra/mockery/v2@v2.53.8
+GOOSE         := go run github.com/pressly/goose/v3/cmd/goose@v3.30.2
+REDOCLY       ?= redocly
 
-DB_URL ?= postgres://app:app@localhost:5432/app?sslmode=disable
-# Local runs: no auth, readable logs, the dependencies of compose.yaml.
-LOCAL_ENV := AUTH_DISABLED=true LOG_FORMAT=text DB_URL="$(DB_URL)"
-# "zen add consumer", "zen add client" and "zen add webhook" add their local settings here.
-# zen:local-env
+# Local runs: no auth, readable logs and the dependencies of compose.yaml.
+LOCAL_ENV := AUTH__DISABLED=true LOG_FORMAT=text
+LOCAL_ENV += POSTGRES__HOST=$(DB_HOST) POSTGRES__PORT=$(DB_PORT) POSTGRES__USERNAME=$(DB_USER) \
+	POSTGRES__PASSWORD=$(DB_PASSWORD) POSTGRES__DATABASE=$(DB_NAME) POSTGRES__SSLMODE=$(DB_SSL)
 
-.PHONY: generate build test lint check breaking run tidy docker run-worker up down migrate-up migrate-down migrate-status
+# Regenerate pb/ and docs/ from proto/. The generated code is committed.
+gen: buf_gen swagger_gen
+.PHONY: gen
 
-# Regenerate pb/ from proto/ and internal/repository/postgres/sqlcdb from the SQL.
-# The generated code is committed; CI fails if it is stale.
-generate:
+buf_gen:
 	$(BUF) generate
-	$(SQLC) generate
+.PHONY: buf_gen
+
+# Render docs/*_service.swagger.json to HTML.
+swagger_gen:
+	@for file in $(FILES); do \
+		name=$$(basename $$file .swagger.json); \
+		$(REDOCLY) build-docs -o $(DOCS_DIR)/$$name.html $$file || exit 1; \
+	done
+.PHONY: swagger_gen
+
+# Start the local dependencies of compose.yaml.
+init-db:
+	docker compose up -d --wait
+
+# Stop the local dependencies.
+down:
+	docker compose down
+.PHONY: init-db down
+
+# Apply the pending migrations, roll back the last one, or print their state.
+# Point DB_* at another database to migrate it.
+migrate-up:
+	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DB_URL)" up
+
+migrate-down:
+	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DB_URL)" down
+
+migrate-status:
+	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(DB_URL)" status
+
+# Add a migration: make migrate-create NAME=add_orders
+migrate-create:
+	$(GOOSE) -dir $(MIGRATIONS_DIR) -s create $(NAME) sql
+.PHONY: migrate-up migrate-down migrate-status migrate-create
+
+# Generate mocks of the interfaces under internal/ into internal/mocks.
+mock:
+	rm -rf internal/mocks
+	cd internal && $(MOCKERY) --all --keeptree --case underscore --output mocks
+.PHONY: mock
+
+# Move the kitchen modules to KITCHEN_VERSION (a release, or a branch such
+# as main) and tidy go.mod.
+KITCHEN_VERSION ?= v0.1.0
+tools:
+	go get github.com/dungnh3/kitchen@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/auth@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/otelx/prometheus@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/otelx/sdk@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/pgx/gorm@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/jobs/pgx@$(KITCHEN_VERSION) 
+	go mod tidy
+.PHONY: tools
+
+run:
+	$(LOCAL_ENV) go run ./cmd/server serve
+
+run-worker:
+	$(LOCAL_ENV) go run ./cmd/server worker
+.PHONY: run run-worker
 
 build:
 	go build -ldflags="-X main.version=$(VERSION)" -o bin/server ./cmd/server
@@ -31,35 +99,11 @@ test:
 lint:
 	$(GOLANGCI_LINT) run ./...
 	$(BUF) lint
-	$(SQLC) vet
-
-# Fail when a file managed by zen was edited (see .zen.yaml). Add
-# ARGS=-write to update the managed files to the current template.
-check:
-	$(ZEN) check $(ARGS)
 
 # Compare the API with main for breaking changes.
 breaking:
 	$(BUF) breaking --against '.git#branch=main'
 
-tidy:
-	go mod tidy
-
-run:
-	$(LOCAL_ENV) DB_MIGRATE_ON_START=true go run ./cmd/server serve
-
-run-worker:
-	$(LOCAL_ENV) go run ./cmd/server worker
-
-migrate-up migrate-down migrate-status:
-	$(LOCAL_ENV) go run ./cmd/server migrate $(@:migrate-%=%)
-
-# Start the local dependencies of compose.yaml.
-up:
-	docker compose up -d --wait
-
-down:
-	docker compose down
-
 docker:
-	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) .
+	docker build -f deploy/docker/Dockerfile --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) .
+.PHONY: build test lint breaking docker

@@ -1,0 +1,2 @@
+// Package models holds the gorm models of the service.
+package models

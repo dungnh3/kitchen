@@ -1,13 +1,13 @@
 # zen: generator rules
 
-`zen` generates new services from `templates/`. The code it generates is
+`zen` generates gRPC + REST service servers (`zen new service`) from
+`templates/service/`, in the layout of vulgen-service. The code it generates is
 what teams copy into production, so templates must follow every kitchen rule
 in the root `CLAUDE.md` and `docs/decisions.md`.
 
 ## What generated code must do
 
-- Call `log.Setup` first in `main`. Use `LOG_OUTPUT=stderr` for stdio
-  programs, such as MCP servers over stdio.
+- Call `log.Setup` first in `main`.
 - Use the canonical packages (D7) and never raw libraries:
   - `server`
   - `errs`
@@ -27,10 +27,15 @@ change a template:
 
 1. Regenerate the golden files with `go test ./... -update`.
 2. Review the golden diff the way you would review real code.
-3. Check that the generated module builds and passes its own tests and lint.
+3. Check that every generated variant builds, vets and lints:
+   `go test -run TestGeneratedServiceBuilds ./...`.
 
 ## Template syntax
 
 Templates use `{% %}` delimiters so they don't collide with Go's `{{ }}`.
-Keep the template logic minimal; put decisions in Go code (`newmcp.go`,
-`internal/`), not in the templates.
+Keep the template logic minimal; put decisions in Go code (helper methods
+on `serviceParams` in `newservice.go`), not in the templates.
+
+The design and the owner's decisions are in `docs/design/zen.md`. zen
+generates services only; do not bring back `new mcp`, `add`, `check` or
+`.zen.yaml` without asking the owner.

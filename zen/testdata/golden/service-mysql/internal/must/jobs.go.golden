@@ -1,0 +1,71 @@
+package must
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/dungnh3/kitchen/jobs"
+	jobsmysql "github.com/dungnh3/kitchen/jobs/mysql"
+	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/webhook/delivery"
+	"gorm.io/gorm"
+
+	"github.com/acme/shop/config"
+	"github.com/acme/shop/internal/scheduler"
+	"github.com/acme/shop/internal/webhooks"
+)
+
+// JobsClient is the client of the "jobs" table. InsertTx takes the gorm
+// transaction of a business write, so a task is queued only if the write
+// commits.
+type JobsClient = jobs.Client[*gorm.DB]
+
+// newJobs returns a client that inserts jobs. Without a registry it only
+// inserts; the worker builds its own client with RunJobs.
+func (d *Dependencies) newJobs(logger *log.Logger, opts ...jobs.Option) (*JobsClient, error) {
+	drv, err := jobsmysql.New(d.DB)
+	if err != nil {
+		return nil, err
+	}
+	return jobs.NewClient(drv, append([]jobs.Option{
+		jobs.WithLogger(logger),
+		jobs.WithTracerProvider(d.Telemetry.TracerProvider()),
+		jobs.WithMeterProvider(d.Telemetry.MeterProvider()),
+	}, opts...)...)
+}
+
+// JobsRunner returns the function that runs the tasks of internal/scheduler and
+// the webhook deliveries of internal/webhooks until its context is cancelled. The
+// worker polls the table (every second by default).
+func (d *Dependencies) JobsRunner(cfg *config.Config, logger *log.Logger) (func(context.Context) error, error) {
+	logger = log.OrDefault(logger)
+	reg := jobs.NewRegistry()
+	if err := scheduler.RegisterTasks(reg, logger); err != nil {
+		return nil, fmt.Errorf("register tasks: %w", err)
+	}
+	hooks, err := webhooks.NewWorker(cfg.Workers.Webhooks, logger, d.Telemetry)
+	if err != nil {
+		return nil, fmt.Errorf("webhook delivery: %w", err)
+	}
+	if err := jobs.Register(reg, hooks); err != nil {
+		return nil, fmt.Errorf("webhook delivery: %w", err)
+	}
+	c, err := d.newJobs(logger,
+		jobs.WithRegistry(reg),
+		jobs.WithQueues(
+			jobs.Queue{Name: "default", Workers: cfg.Workers.Jobs.Workers},
+			// Deliveries have their own queue, so a slow endpoint never holds
+			// up the tasks.
+			jobs.Queue{Name: delivery.DefaultQueue, Workers: cfg.Workers.Webhooks.Workers},
+		),
+		jobs.WithPeriodic(scheduler.PeriodicTasks()...),
+		jobs.WithShutdownTimeout(cfg.Server.ShutdownTimeout),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		defer func() { _ = hooks.Close(context.WithoutCancel(ctx)) }()
+		return c.Run(ctx)
+	}, nil
+}

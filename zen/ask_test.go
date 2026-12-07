@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dungnh3/kitchen/zen/internal/scaffold"
 )
@@ -102,7 +101,7 @@ func (s *scriptAsker) note(msg string) { s.notes = append(s.notes, msg) }
 func TestAskService(t *testing.T) {
 	base := map[string]any{
 		"module": "github.com/acme/orders", "name": nil, "location": nil, "dir": nil, "description": nil,
-		"db": nil, "with": []string{}, "auth": nil,
+		"db": nil, "with": []string{},
 	}
 	with := func(kv ...any) map[string]any {
 		m := map[string]any{}
@@ -114,7 +113,7 @@ func TestAskService(t *testing.T) {
 		}
 		return m
 	}
-	allAsked := []string{"module", "name", "location", "dir", "description", "db", "with", "auth"}
+	allAsked := []string{"module", "name", "location", "dir", "description", "db", "with"}
 	tests := []struct {
 		name      string
 		flags     []string
@@ -127,24 +126,24 @@ func TestAskService(t *testing.T) {
 		{
 			name: "defaults", answers: base, wantAsked: allAsked,
 			check: func(t *testing.T, p serviceParams) {
-				if p.Name != "orders" || p.Dir != "orders" || p.DB != dbPostgres || p.Auth != authJWKS || p.Description != "" {
+				if p.Name != "orders" || p.Dir != "orders" || p.DB != dbPostgres || p.Description != "" {
 					t.Errorf("params = %+v", p)
 				}
 			},
 		},
 		{
-			name: "flags skip their questions", flags: []string{"-db", "mysql", "-auth", "introspection", "-name", "shop"},
+			name: "flags skip their questions", flags: []string{"-db", "mysql", "-name", "shop"},
 			answers:   base,
 			wantAsked: []string{"module", "location", "dir", "description", "with"},
 			check: func(t *testing.T, p serviceParams) {
-				if p.DB != dbMySQL || p.Auth != authIntrospection || p.Name != "shop" {
+				if p.DB != dbMySQL || p.Name != "shop" {
 					t.Errorf("params = %+v", p)
 				}
 			},
 		},
 		{
 			name: "pubsub asks for the broker", answers: with("with", []string{withPubSub}, "pubsub", brokerKafka),
-			wantAsked: []string{"module", "name", "location", "dir", "description", "db", "with", "pubsub", "auth"},
+			wantAsked: []string{"module", "name", "location", "dir", "description", "db", "with", "pubsub"},
 			check: func(t *testing.T, p serviceParams) {
 				if p.Broker != brokerKafka {
 					t.Errorf("broker = %q", p.Broker)
@@ -162,7 +161,7 @@ func TestAskService(t *testing.T) {
 		},
 		{
 			name: "the current directory skips the directory name", answers: with("location", locationHere),
-			wantAsked: []string{"module", "name", "location", "description", "db", "with", "auth"},
+			wantAsked: []string{"module", "name", "location", "description", "db", "with"},
 			check: func(t *testing.T, p serviceParams) {
 				if p.Dir != "." {
 					t.Errorf("dir = %q, want .", p.Dir)
@@ -185,15 +184,7 @@ func TestAskService(t *testing.T) {
 				}
 			},
 		},
-		{name: "none stands alone", answers: with("with", []string{withNone, withRedis}), wantErr: "None cannot be combined"},
-		{
-			name: "no authentication", answers: with("auth", authNone), wantAsked: allAsked,
-			check: func(t *testing.T, p serviceParams) {
-				if !p.NoAuth() {
-					t.Errorf("auth = %q, want none", p.Auth)
-				}
-			},
-		},
+		{name: "none stands alone", answers: with("with", []string{withNone, withRedis}), wantErr: `"None" cannot be combined`},
 		{
 			name: "the current directory must be empty", answers: with("location", locationHere),
 			setup: func(t *testing.T) {
@@ -247,24 +238,6 @@ func TestAskService(t *testing.T) {
 	}
 }
 
-func TestAskMCP(t *testing.T) {
-	t.Chdir(t.TempDir())
-	p, err := parseMCPFlags(nil, &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &scriptAsker{answers: map[string]any{"module": "github.com/acme/mcp-notes", "name": "notes", "location": nil, "dir": nil, "description": nil}}
-	if err := askMCP(t.Context(), a, &p); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"module", "name", "location", "dir", "description"}; !slices.Equal(a.asked, want) {
-		t.Errorf("asked %v, want %v", a.asked, want)
-	}
-	if p.Name != "notes" || p.Dir != "mcp-notes" || p.Description != "" {
-		t.Errorf("params = %+v", p.projectParams)
-	}
-}
-
 func TestValidateDir(t *testing.T) {
 	dir := t.TempDir()
 	full := filepath.Join(dir, "full")
@@ -306,7 +279,7 @@ func TestValidateDir(t *testing.T) {
 // TestNewInteractive runs the commands with scripted answers: the last
 // question decides whether anything is written.
 func TestNewInteractive(t *testing.T) {
-	mcp := map[string]any{"module": "github.com/acme/mcp-x", "name": nil, "location": nil, "dir": nil, "description": nil}
+	svc := map[string]any{"module": "github.com/acme/orders", "name": nil, "location": nil, "dir": nil, "description": nil, "with": []string{}}
 	tests := []struct {
 		name     string
 		args     []string
@@ -315,16 +288,8 @@ func TestNewInteractive(t *testing.T) {
 		wantErr  error
 		wantFile bool
 	}{
-		{"mcp confirmed", []string{"new", "mcp"}, mcp, true, nil, true},
-		{"mcp declined", []string{"new", "mcp"}, mcp, false, errCanceled, false},
-		{"module flag skips the questions", []string{"new", "mcp", "-module", "github.com/acme/mcp-x"}, nil, nil, nil, true},
-		{"yes skips the questions", []string{"new", "mcp", "-yes", "-module", "github.com/acme/mcp-x"}, nil, nil, nil, true},
-		{
-			"service dry run does not confirm",
-			[]string{"new", "service", "-dry-run", "-db", "none", "-auth", "jwks"},
-			map[string]any{"module": "github.com/acme/orders", "name": nil, "location": nil, "dir": nil, "description": nil, "with": []string{}},
-			nil, nil, false,
-		},
+		{"service declined", []string{"new", "service", "-db", "none"}, svc, false, errCanceled, false},
+		{"service dry run does not confirm", []string{"new", "service", "-dry-run", "-db", "none"}, svc, nil, nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -338,12 +303,7 @@ func TestNewInteractive(t *testing.T) {
 			}
 			a := &scriptAsker{answers: answers}
 			var out bytes.Buffer
-			var err error
-			if tt.args[1] == "mcp" {
-				err = newMCP(t.Context(), tt.args[2:], a, &out, &out)
-			} else {
-				err = newService(t.Context(), tt.args[2:], a, &out, &out)
-			}
+			err := newService(t.Context(), tt.args[2:], a, &out, &out)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v\n%s", err, tt.wantErr, out.String())
 			}
@@ -362,94 +322,6 @@ func path0(answers map[string]any, args []string) string {
 		return filepath.Base(m)
 	}
 	return filepath.Base(args[slices.Index(args, "-module")+1])
-}
-
-func TestAddInteractive(t *testing.T) {
-	tests := []struct {
-		name      string
-		svc       string
-		args      []string
-		answers   map[string]any
-		wantAsked []string
-		wantErr   string
-		wantFile  string
-	}{
-		{
-			name: "kind and name", svc: "service-events", args: nil,
-			answers:   map[string]any{"kind": "job", "name": "cleanup", "every": "5m"},
-			wantAsked: []string{"kind", "name", "every"}, wantFile: "internal/scheduler/cleanup_job.go",
-		},
-		{
-			name: "name only", svc: "service-jobs", args: []string{"task"},
-			answers:   map[string]any{"name": "send-email", "every": nil},
-			wantAsked: []string{"name", "every"}, wantFile: "internal/scheduler/send_email_task.go",
-		},
-		{
-			name: "flag skips its question", svc: "service-jobs", args: []string{"task", "-every", "1m"},
-			answers:   map[string]any{"name": "send-email"},
-			wantAsked: []string{"name"}, wantFile: "internal/scheduler/send_email_task.go",
-		},
-		{
-			name: "domain plural", svc: "service-postgres", args: []string{"domain", "-no-generate"},
-			answers:   map[string]any{"name": "person", "plural": "people"},
-			wantAsked: []string{"name", "plural"}, wantFile: "internal/repository/postgres/person.go",
-		},
-		{
-			name: "name given asks nothing", svc: "service-events", args: []string{"job", "cleanup"},
-			answers: map[string]any{}, wantFile: "internal/scheduler/cleanup_job.go",
-		},
-		{
-			name: "kinds follow the service", svc: "service-postgres", args: nil,
-			answers: map[string]any{"kind": "consumer"}, wantAsked: []string{"kind"}, wantErr: "not offered",
-		},
-		{
-			name: "bad name", svc: "service-postgres", args: []string{"client"},
-			answers: map[string]any{"name": "Billing"}, wantAsked: []string{"name"}, wantErr: "lower-case",
-		},
-		{
-			name: "bad every", svc: "service-jobs", args: []string{"task"},
-			answers: map[string]any{"name": "send-email", "every": "500ms"}, wantAsked: []string{"name", "every"}, wantErr: "at least 1s",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := scaffold.Write(dir, renderSvc(t, serviceGoldenCases[tt.svc])); err != nil {
-				t.Fatal(err)
-			}
-			t.Chdir(dir)
-			a := &scriptAsker{answers: tt.answers}
-			var out bytes.Buffer
-			err := addCommand(t.Context(), tt.args, a, &out, &out)
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("err = %v, want %q", err, tt.wantErr)
-				}
-			} else if err != nil {
-				t.Fatalf("err = %v\n%s", err, out.String())
-			}
-			if !slices.Equal(a.asked, tt.wantAsked) {
-				t.Errorf("asked %v, want %v", a.asked, tt.wantAsked)
-			}
-			if tt.wantFile != "" {
-				if _, err := os.Stat(filepath.Join(dir, tt.wantFile)); err != nil {
-					t.Errorf("%s not written: %v\n%s", tt.wantFile, err, out.String())
-				}
-			}
-		})
-	}
-}
-
-func TestAddDurationDefault(t *testing.T) {
-	var name string
-	every := time.Minute
-	a := &scriptAsker{answers: map[string]any{"name": "cleanup", "every": nil}}
-	if err := askAdd(t.Context(), a, "job", nil, &name, nil, &every); err != nil {
-		t.Fatal(err)
-	}
-	if every != time.Minute {
-		t.Errorf("every = %v, want the default 1m", every)
-	}
 }
 
 // TestTrimmedValidator: the validator sees the answer without the spaces
@@ -477,7 +349,7 @@ func TestTrimmedValidator(t *testing.T) {
 // spaces at its ends instead of creating a directory named like that.
 func TestValidateRefusesDirWithSpaces(t *testing.T) {
 	for _, dir := range []string{"orders ", " orders", "orders\t"} {
-		p, err := parseMCPFlags([]string{"-module", "github.com/acme/mcp-x", "-dir", dir}, &bytes.Buffer{})
+		p, err := parseServiceFlags([]string{"-module", "github.com/acme/orders", "-dir", dir}, &bytes.Buffer{})
 		if err != nil {
 			t.Fatal(err)
 		}

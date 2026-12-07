@@ -1,0 +1,62 @@
+package must
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/mysqlx"
+	mysqlxgorm "github.com/dungnh3/kitchen/mysqlx/gorm"
+
+	"github.com/acme/shop/config"
+	"github.com/acme/shop/internal/repositories/mysql"
+)
+
+// openMySQL opens the primary and the replicas with kitchen mysqlx (TLS by
+// default, pool limits, tracing and metrics, ping on open), wraps them in
+// gorm and builds the repository.
+func (d *Dependencies) openMySQL(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
+	primary, err := openSQL(ctx, cfg.MySQL, logger, d)
+	if err != nil {
+		return fmt.Errorf("mysql: %w", err)
+	}
+	d.onClose(func(context.Context) error { return primary.Close() })
+	replicas := make([]*sql.DB, 0, len(cfg.Replicas))
+	for i, r := range cfg.Replicas {
+		db, err := openSQL(ctx, r, logger, d)
+		if err != nil {
+			return fmt.Errorf("mysql replica %d: %w", i, err)
+		}
+		d.onClose(func(context.Context) error { return db.Close() })
+		replicas = append(replicas, db)
+	}
+	if d.DB, err = mysqlxgorm.Open(primary, mysqlxgorm.Options{Replicas: replicas}); err != nil {
+		return fmt.Errorf("mysql: %w", err)
+	}
+	d.Repository = mysql.New(d.DB)
+	return nil
+}
+
+func openSQL(ctx context.Context, c config.MySQL, logger *log.Logger, d *Dependencies) (*sql.DB, error) {
+	if c.Host == "" {
+		return nil, errors.New("host is required")
+	}
+	port := c.Port
+	if port == 0 {
+		port = 3306
+	}
+	return mysqlx.Open(ctx, mysqlx.Config{
+		Addr:         fmt.Sprintf("%s:%d", c.Host, port),
+		User:         c.Username,
+		Password:     c.Password,
+		Database:     c.Database,
+		TLSMode:      c.TLSMode,
+		MaxOpenConns: c.MaxOpenConns,
+	},
+		mysqlx.WithLogger(logger),
+		mysqlx.WithTracerProvider(d.Telemetry.TracerProvider()),
+		mysqlx.WithMeterProvider(d.Telemetry.MeterProvider()),
+	)
+}

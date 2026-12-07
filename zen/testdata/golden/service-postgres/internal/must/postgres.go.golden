@@ -1,0 +1,65 @@
+package must
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/pgx"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/orders/config"
+	"github.com/acme/orders/internal/repositories/postgres"
+)
+
+// openPostgres opens the primary and the replicas with kitchen pgx (TLS by
+// sslmode, pool limits, tracing and metrics, ping on open), wraps them in
+// gorm and builds the repository.
+func (d *Dependencies) openPostgres(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
+	primary, err := openPool(ctx, cfg.Postgres, logger, d)
+	if err != nil {
+		return fmt.Errorf("postgres: %w", err)
+	}
+	d.onClose(func(context.Context) error { primary.Close(); return nil })
+	replicas := make([]*pgxpool.Pool, 0, len(cfg.Replicas))
+	for i, r := range cfg.Replicas {
+		pool, err := openPool(ctx, r, logger, d)
+		if err != nil {
+			return fmt.Errorf("postgres replica %d: %w", i, err)
+		}
+		d.onClose(func(context.Context) error { pool.Close(); return nil })
+		replicas = append(replicas, pool)
+	}
+	if d.DB, err = pgxgorm.Open(primary, pgxgorm.Options{Replicas: replicas}); err != nil {
+		return fmt.Errorf("postgres: %w", err)
+	}
+	d.onClose(func(context.Context) error { return pgxgorm.Close(d.DB) })
+	d.Repository = postgres.New(d.DB)
+	return nil
+}
+
+func openPool(ctx context.Context, c config.Postgres, logger *log.Logger, d *Dependencies) (*pgxpool.Pool, error) {
+	if c.Host == "" {
+		return nil, errors.New("host is required")
+	}
+	return pgx.Open(ctx, pgx.Config{
+		Host:             c.Host,
+		Port:             c.Port,
+		User:             c.Username,
+		Password:         c.Password,
+		Database:         c.Database,
+		SSLMode:          c.SSLMode,
+		MaxConns:         c.MaxConns,
+		StatementTimeout: c.StatementTimeout,
+		ApplicationName:  Name,
+		// Sessions use UTC so now() and casts of timestamptz to text do not
+		// depend on the server's setting.
+		RuntimeParams: map[string]string{"timezone": "UTC"},
+	},
+		pgx.WithLogger(logger),
+		pgx.WithTracerProvider(d.Telemetry.TracerProvider()),
+		pgx.WithMeterProvider(d.Telemetry.MeterProvider()),
+	)
+}

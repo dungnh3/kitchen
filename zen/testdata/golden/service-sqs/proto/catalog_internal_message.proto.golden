@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package catalog.v1;
+
+// The requests and responses of InternalCatalogService.
+
+message InternalGreetingsRequest {}
+
+message InternalGreetingsResponse {}

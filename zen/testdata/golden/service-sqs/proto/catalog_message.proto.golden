@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package catalog.v1;
+
+// The requests and responses of CatalogService. Validate fields with
+// protovalidate rules (import "buf/validate/validate.proto"), for example
+//   string name = 1 [(buf.validate.field).string.min_len = 1];
+// the server rejects invalid requests before a method runs.
+
+message GreetingsRequest {}
+
+message GreetingsResponse {}

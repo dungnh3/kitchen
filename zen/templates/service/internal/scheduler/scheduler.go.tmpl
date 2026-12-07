@@ -5,7 +5,7 @@
 // replica that holds the job's lease runs it every interval, and another
 // replica takes over when that one stops or loses the lease. A run is
 // cancelled when the lease is lost, so a run must stop promptly once its
-// context is done. "zen add job <name>" adds a job.
+// context is done.
 {%- end %}
 {%- if .Jobs %}
 //
@@ -15,6 +15,6 @@
 // github.com/dungnh3/kitchen/jobs. A task can run more than once for a job
 // (after a crash or a lost lease). Work returns nil when done, an error to
 // retry with backoff, jobs.Cancel(err) to give up at once, or jobs.Snooze(d)
-// to run again later. "zen add task <name>" adds a task.
+// to run again later.
 {%- end %}
 package scheduler

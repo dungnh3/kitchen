@@ -1,0 +1,5 @@
+syntax = "proto3";
+
+package catalog.v1;
+
+// The resources of catalog, shared by the messages of both services.

@@ -1,4 +1,0 @@
-// Package producers sends what the service emits: events to the message
-// broker. Its types implement
-// the ports in internal/usecases or are called from them.
-package producers

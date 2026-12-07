@@ -1,0 +1,139 @@
+# Defaults of {% .Name %}. Override any key with an environment variable: the
+# key in upper case with "__" between the levels, e.g. SERVER__GRPC__PORT.
+# Every key must be listed here, or its environment variable is ignored.
+
+# =====================
+# Values that MUST be set per environment
+# =====================
+environment: local  # local, dev, staging, production
+{%- if .Postgres %}
+
+postgres:
+  host: 127.0.0.1
+  port: 5432
+  database: {% .Snake %}
+  username: {% .Snake %}
+  password: ""
+  sslmode: require  # disable only for a local database
+  max_conns: 0      # 0: max(4, number of CPUs)
+  statement_timeout: 30s
+
+# Read replicas, as a list of objects with the keys of postgres. In the
+# environment: REPLICAS='[{"host":"replica-1","port":5432,...}]'.
+replicas: []
+{%- else if .MySQL %}
+
+mysql:
+  host: 127.0.0.1
+  port: 3306
+  database: {% .Snake %}
+  username: {% .Snake %}
+  password: ""
+  tls_mode: skip-verify  # skip-verify (encrypted), true (verified), false (local only)
+  max_open_conns: 0      # 0: 25
+
+# Read replicas, as a list of objects with the keys of mysql. In the
+# environment: REPLICAS='[{"host":"replica-1","port":3306,...}]'.
+replicas: []
+{%- end %}
+{%- if .Redis %}
+
+redis:
+  address: ""  # host:port
+  username: ""
+  password: ""
+  db: 0
+  tls: true    # false only for a local Redis
+{%- end %}
+
+# Token introspection (RFC 7662). disabled is refused in production.
+auth:
+  disabled: false
+  introspection_url: ""
+  client_id: ""
+  client_secret: ""
+  issuer: ""
+  audience: ""
+{%- if .Redis %}
+  cache_key: ""  # at least 32 random bytes, shared by every instance
+{%- end %}
+{%- if .PubSub %}
+
+pubsub:
+{%- if .GCP %}
+  project: ""
+  ordered: true              # the subscriptions' enable_message_ordering
+  max_delivery_attempts: 5   # the subscriptions' dead-letter policy, 0 without one
+{%- else if .Kafka %}
+  brokers: []                # host:port, comma-separated in the environment
+  tls: true                  # false only for a local broker
+  max_delivery_attempts: 5
+{%- end %}
+  publishers:
+    greeting_sent:
+{%- if .SQS %}
+      topic: ""  # queue URL
+{%- else %}
+      topic: {% .Name %}-greeting-sent
+{%- end %}
+  subscribers:
+    greeting_sent:
+{%- if .SQS %}
+      topic: ""  # queue URL
+{%- else if .GCP %}
+      subscription: {% .Name %}-greeting-sent-worker
+{%- else %}
+      topic: {% .Name %}-greeting-sent
+      subscription: {% .Name %}-worker
+      dead_letter_topic: {% .Name %}-greeting-sent.dlq
+{%- end %}
+      concurrency: 10
+{%- end %}
+
+# =====================
+# Defaults (change them or keep them)
+# =====================
+reflection_enabled: false
+
+server:
+  grpc:
+    host: ""
+    port: 10000
+  http:
+    host: ""
+    port: 8080
+  shutdown_delay: 5s
+  shutdown_timeout: 30s
+  trusted_proxies: []  # CIDRs of the proxies in front of the service
+  error_domain: {% .Name %}
+
+admin:
+  port: 0  # 0: off. Never expose it publicly.
+{%- if .Cache %}
+
+cache:
+  ttl: 5m
+{%- end %}
+
+# Rules are in internal/middleware/ratelimit.go.
+rate_limit:
+  enabled: true
+  dry_run: false  # true: never block, only log requests that would be limited
+  whitelist: []   # e.g. ip:10.0.0.0/8,user:qa-1
+{%- if or .Jobs .Lease %}
+
+workers:
+{%- if .Lease %}
+  heartbeat: 1m
+{%- end %}
+{%- if .Jobs %}
+  jobs:
+    workers: 10
+{%- end %}
+{%- if .Webhooks %}
+  webhooks:
+    workers: 10
+    timeout: 15s
+    allow_http: false  # refused in production
+{%- end %}
+{%- end %}

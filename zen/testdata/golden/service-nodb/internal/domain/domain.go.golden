@@ -1,5 +1,0 @@
-// Package domain holds the service's types and business rules: plain Go,
-// with no struct tags and no imports of transport, storage or generated
-// code. The use cases in internal/usecases work on these types; the
-// adapters (services, repository, producers) map to and from them.
-package domain

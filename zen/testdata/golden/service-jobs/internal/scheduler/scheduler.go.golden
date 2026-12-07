@@ -6,5 +6,5 @@
 // github.com/dungnh3/kitchen/jobs. A task can run more than once for a job
 // (after a crash or a lost lease). Work returns nil when done, an error to
 // retry with backoff, jobs.Cancel(err) to give up at once, or jobs.Snooze(d)
-// to run again later. "zen add task <name>" adds a task.
+// to run again later.
 package scheduler

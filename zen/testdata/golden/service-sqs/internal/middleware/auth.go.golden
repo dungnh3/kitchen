@@ -1,0 +1,63 @@
+// Package middleware builds the authentication and rate limits that the
+// server applies to every method. Recovery, tracing, logging, request
+// validation (protovalidate) and error mapping come from kitchen server.
+package middleware
+
+import (
+	"fmt"
+
+	"github.com/dungnh3/kitchen/auth"
+	"github.com/dungnh3/kitchen/errs"
+	"github.com/dungnh3/kitchen/log"
+
+	"github.com/acme/catalog/config"
+	"github.com/acme/catalog/internal/must"
+)
+
+// PublicMethods skip authentication and rate limits: the gRPC health
+// service, used by load balancers and Kubernetes probes. The HTTP probes
+// /livez and /readyz are always public.
+func PublicMethods() []string { return []string{"/grpc.health.v1.Health/"} }
+
+// Auth returns the authenticator: every method except PublicMethods needs
+// an opaque bearer token that the RFC 7662 introspection endpoint reports
+// active for cfg.Audience. Answers are cached and shared by the instances
+// through Redis for at most 30s, so a revoked token stops working
+// within that time. close releases the cache.
+//
+// With cfg.Disabled (refused in production by config.Validate) it returns
+// a nil authenticator: every caller is anonymous.
+func Auth(cfg config.Auth, deps *must.Dependencies, errh *errs.Handler, logger *log.Logger) (authn *auth.Authenticator, closeFn func(), err error) {
+	if cfg.Disabled {
+		return nil, func() {}, nil
+	}
+	in, err := auth.NewIntrospection(auth.IntrospectionConfig{
+		Introspect: auth.RFC7662(auth.RFC7662Config{
+			Endpoint:     cfg.IntrospectionURL,
+			ClientID:     cfg.ClientID,
+			ClientSecret: cfg.ClientSecret,
+			Issuer:       cfg.Issuer,
+			Audience:     cfg.Audience,
+		}),
+		Redis:    deps.Redis,
+		CacheKey: []byte(cfg.CacheKey),
+		Prefix:   must.Name + ":introspection:",
+		Logger:   logger,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("auth: %w", err)
+	}
+	authn, err = auth.New(auth.Config{
+		Opaque:        in,
+		Audience:      cfg.Audience,
+		Public:        PublicMethods(),
+		WriteError:    errh.WriteHTTP,
+		Logger:        logger,
+		MeterProvider: deps.Telemetry.MeterProvider(),
+	})
+	if err != nil {
+		in.Close()
+		return nil, nil, fmt.Errorf("auth: %w", err)
+	}
+	return authn, in.Close, nil
+}

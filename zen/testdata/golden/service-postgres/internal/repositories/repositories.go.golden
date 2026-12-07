@@ -1,0 +1,37 @@
+// Package repositories defines the data access of the service.
+//
+// Implementations return errs errors: a missing row is errs.ErrNotFound, a
+// unique violation errs.ErrAlreadyExists, a timeout errs.ErrDeadlineExceeded,
+// a lost connection errs.ErrUnavailable (see pgxgorm.MapError). Callers test
+// them with errors.Is and return them to clients as they are.
+package repositories
+
+import (
+	"context"
+)
+
+// Repository is the data access of the service.
+type Repository interface {
+	// Ping checks the connection to the database.
+	Ping(ctx context.Context) error
+	// Transaction runs fn in a database transaction on the primary: it
+	// commits when fn returns nil and rolls back otherwise. The Repository
+	// passed to fn works inside the transaction.
+	Transaction(ctx context.Context, fn func(Repository) error) error
+}
+
+// Sort is one ORDER BY term.
+type Sort struct {
+	// Field is a column name. Never take it from a request as it is: map
+	// the request's sort key to a column.
+	Field string
+	Desc  bool
+}
+
+// Common sorts.
+var (
+	SortIDAsc         = Sort{Field: "id"}
+	SortIDDesc        = Sort{Field: "id", Desc: true}
+	SortCreatedAtAsc  = Sort{Field: "created_at"}
+	SortCreatedAtDesc = Sort{Field: "created_at", Desc: true}
+)

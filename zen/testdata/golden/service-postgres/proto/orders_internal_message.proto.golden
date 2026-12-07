@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package orders.v1;
+
+// The requests and responses of InternalOrdersService.
+
+message InternalGreetingsRequest {}
+
+message InternalGreetingsResponse {}

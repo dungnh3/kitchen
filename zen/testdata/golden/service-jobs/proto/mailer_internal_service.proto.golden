@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package mailer.v1;
+
+import "google/api/annotations.proto";
+import "mailer_internal_message.proto";
+
+// InternalMailerService is the API that other services of the platform
+// call. Keep its routes under /internal so the ingress can refuse them from
+// the internet.
+service InternalMailerService {
+  // InternalGreetings is an example method.
+  rpc InternalGreetings(InternalGreetingsRequest) returns (InternalGreetingsResponse) {
+    option (google.api.http) = {get: "/internal/greetings"};
+  }
+}

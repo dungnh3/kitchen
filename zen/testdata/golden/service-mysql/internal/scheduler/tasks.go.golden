@@ -7,20 +7,17 @@ import (
 	"github.com/dungnh3/kitchen/log"
 )
 
-// RegisterTasks adds the worker of every task to reg. "zen add task" adds its
-// registration above "zen:tasks".
+// RegisterTasks adds the worker of every task to reg. Add new tasks here.
 func RegisterTasks(reg *jobs.Registry, logger *log.Logger) error {
 	return errors.Join(
 		RegisterHeartbeatTask(reg, logger),
-		// zen:tasks
 	)
 }
 
 // PeriodicTasks lists the tasks that run on a schedule, once across all worker
-// replicas. "zen add task -every" adds its entry above "zen:periodic".
+// replicas.
 func PeriodicTasks() []jobs.Periodic {
 	return []jobs.Periodic{
 		HeartbeatTaskEvery(),
-		// zen:periodic
 	}
 }

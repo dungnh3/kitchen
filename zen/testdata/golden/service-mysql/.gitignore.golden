@@ -1,5 +1,17 @@
+# Binaries
 /bin/
-coverage.out
+*.test
+*.out
+
+# Go workspace
 go.work
 go.work.sum
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+
+# Environment
 .env
+.env.local

@@ -1,4 +1,0 @@
-// Package producers sends what the service emits:{% if and .PubSub (not .Outbox) %} events to the message
-// broker{% end %}{% if and .PubSub (not .Outbox) .Webhooks %} and{% end %}{% if .Webhooks %} webhooks to customers' endpoints{% end %}. Its types implement
-// the ports in internal/usecases or are called from them.
-package producers

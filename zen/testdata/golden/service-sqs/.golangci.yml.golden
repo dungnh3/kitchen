@@ -1,7 +1,3 @@
-# Managed by zen: "zen check" fails when this file differs from
-# the version zen wrote, and "zen check -write" updates it to the
-# current template. To own the file instead, remove it from "managed" in
-# .zen.yaml.
 version: "2"
 linters:
   default: standard
@@ -62,89 +58,6 @@ linters:
               desc: "auth: github.com/dungnh3/kitchen/auth"
             - pkg: github.com/lestrrat-go/jwx
               desc: "auth: github.com/dungnh3/kitchen/auth"
-        # The layers: dependencies point inwards, to internal/domain. The
-        # handlers and adapters call the use cases; the use cases see the
-        # adapters only through the interfaces in internal/usecases/ports.go.
-        domain:
-          files:
-            - "**/internal/domain/*.go"
-          deny:
-            - pkg: github.com/acme/catalog/
-              desc: "internal/domain imports nothing of the service: types and rules only"
-            - pkg: google.golang.org/grpc
-              desc: "internal/domain knows no transport"
-            - pkg: github.com/jackc/pgx
-              desc: "internal/domain knows no storage"
-            - pkg: database/sql
-              desc: "internal/domain knows no storage"
-            - pkg: github.com/redis/go-redis
-              desc: "internal/domain knows no storage"
-            - pkg: github.com/dungnh3/kitchen/pubsub
-              desc: "internal/domain knows no broker"
-        usecases:
-          files:
-            - "**/internal/usecases/*.go"
-            - "!$test"
-          deny:
-            - pkg: github.com/acme/catalog/pb
-              desc: "use cases work on internal/domain types; map proto in internal/services"
-            - pkg: github.com/acme/catalog/config
-              desc: "pass settings to the use case constructors from internal/bootstrap"
-            - pkg: github.com/acme/catalog/internal/services
-              desc: "use cases do not know their callers"
-            - pkg: github.com/acme/catalog/internal/subscribers
-              desc: "use cases do not know their callers"
-            - pkg: github.com/acme/catalog/internal/repository
-              desc: "depend on a port in ports.go; internal/bootstrap passes the repository"
-            - pkg: github.com/acme/catalog/internal/producers
-              desc: "depend on a port in ports.go; internal/bootstrap passes the producer"
-            - pkg: github.com/acme/catalog/internal/external
-              desc: "depend on a port in ports.go; internal/bootstrap passes the client"
-            - pkg: github.com/acme/catalog/internal/events
-              desc: "the wire format belongs to internal/producers and internal/subscribers"
-            - pkg: github.com/acme/catalog/internal/bootstrap
-              desc: "only main imports internal/bootstrap"
-            - pkg: google.golang.org/grpc
-              desc: "use cases know no transport"
-            - pkg: github.com/jackc/pgx
-              desc: "use cases know no storage; use a repository port"
-            - pkg: database/sql
-              desc: "use cases know no storage; use a repository port"
-            - pkg: github.com/redis/go-redis
-              desc: "use cases know no storage; use a port"
-            - pkg: github.com/dungnh3/kitchen/pubsub
-              desc: "use cases know no broker; use a port implemented in internal/producers"
-        handlers:
-          files:
-            - "**/internal/services/*.go"
-            - "**/internal/subscribers/*.go"
-            - "!$test"
-          deny:
-            - pkg: github.com/acme/catalog/internal/repository
-              desc: "handlers call internal/usecases, which reach storage through ports"
-            - pkg: github.com/acme/catalog/internal/producers
-              desc: "handlers call internal/usecases"
-            - pkg: github.com/acme/catalog/internal/external
-              desc: "handlers call internal/usecases"
-            - pkg: github.com/acme/catalog/internal/bootstrap
-              desc: "only main imports internal/bootstrap"
-            - pkg: github.com/jackc/pgx
-              desc: "handlers call internal/usecases, which reach storage through ports"
-            - pkg: database/sql
-              desc: "handlers call internal/usecases, which reach storage through ports"
-        adapters:
-          files:
-            - "**/internal/repository/**/*.go"
-            - "**/internal/producers/*.go"
-            - "**/internal/external/**/*.go"
-            - "!$test"
-          deny:
-            - pkg: github.com/acme/catalog/internal/services
-              desc: "adapters implement ports of internal/usecases; they do not call handlers"
-            - pkg: github.com/acme/catalog/internal/subscribers
-              desc: "adapters implement ports of internal/usecases; they do not call handlers"
-            - pkg: github.com/acme/catalog/internal/bootstrap
-              desc: "only main imports internal/bootstrap"
             - pkg: github.com/redis/rueidis
               desc: "Redis: github.com/dungnh3/kitchen/redisx"
             - pkg: github.com/gomodule/redigo
@@ -211,6 +124,46 @@ linters:
               desc: "object storage: github.com/dungnh3/kitchen/objstore"
             - pkg: github.com/aws/aws-sdk-go-v2/service/s3
               desc: "object storage: github.com/dungnh3/kitchen/objstore"
+            - pkg: gorm.io/plugin/dbresolver
+              desc: "read replicas: github.com/dungnh3/kitchen/pgx/gorm or mysqlx/gorm (Options.Replicas, Primary)"
+        # The layers: internal/models imports nothing of the service; the
+        # repositories work on models and know no handler; consumers and
+        # services are the entry points and are imported only by cmd/server.
+        models:
+          files:
+            - "**/internal/models/*.go"
+          deny:
+            - pkg: github.com/acme/catalog/
+              desc: "internal/models imports nothing of the service: types only"
+            - pkg: google.golang.org/grpc
+              desc: "internal/models knows no transport"
+        repositories:
+          files:
+            - "**/internal/repositories/**/*.go"
+            - "!$test"
+          deny:
+            - pkg: github.com/acme/catalog/pb
+              desc: "repositories work on internal/models; map proto in internal/services"
+            - pkg: github.com/acme/catalog/internal/services
+              desc: "repositories do not know their callers"
+            - pkg: github.com/acme/catalog/internal/consumers
+              desc: "repositories do not know their callers"
+            - pkg: github.com/acme/catalog/internal/middleware
+              desc: "repositories do not know their callers"
+            - pkg: github.com/acme/catalog/internal/must
+              desc: "internal/must builds the repositories; they do not import it"
+        handlers:
+          files:
+            - "**/internal/services/*.go"
+            - "**/internal/consumers/*.go"
+            - "!$test"
+          deny:
+            - pkg: github.com/acme/catalog/internal/middleware
+              desc: "the server applies the middleware; handlers do not call it"
+            - pkg: github.com/jackc/pgx
+              desc: "handlers reach the database through internal/repositories"
+            - pkg: database/sql
+              desc: "handlers reach the database through internal/repositories"
     forbidigo:
       analyze-types: true
       forbid:
