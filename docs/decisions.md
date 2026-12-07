@@ -152,8 +152,8 @@ every caller follows.
 | Background jobs | `jobs` (+ `jobs/pgx`, `jobs/mysql`, `jobs/jobstest`) | | River, asynq, machinery, gocraft/work, gue |
 | Webhooks: sign, verify, receive, deliver | `webhook` (+ `webhook/delivery` on `jobs` and `httpx`) | stdlib crypto | standard-webhooks and svix libraries; hand-rolled HMAC webhook signatures |
 | Object storage | `objstore` (+ `gcs`, `s3`) | GCS, S3 SDKs | those SDKs, gocloud.dev |
-| PostgreSQL | `pgx` (`pgx.Open`, + `pgx/gorm`); import jackc/pgx as `jpgx` next to it | jackc/pgx v5 | `pgxpool.New`/`NewWithConfig`, jackc `pgx.Connect`, `sql.Open`, lib/pq, gorm postgres driver |
-| MySQL | `mysqlx` (`mysqlx.Open`, + `mysqlx/gorm`) | go-sql-driver | go-sql-driver/mysql, gorm mysql driver, `sql.Open` |
+| PostgreSQL | `pgx` (`pgx.Open`, + `pgx/gorm`, read replicas through `pgx/gorm` `Options.Replicas`); import jackc/pgx as `jpgx` next to it | jackc/pgx v5, gorm dbresolver | `pgxpool.New`/`NewWithConfig`, jackc `pgx.Connect`, `sql.Open`, lib/pq, gorm postgres driver, gorm dbresolver |
+| MySQL | `mysqlx` (`mysqlx.Open`, + `mysqlx/gorm`, read replicas through `mysqlx/gorm` `Options.Replicas`) | go-sql-driver, gorm dbresolver | go-sql-driver/mysql, gorm mysql driver, `sql.Open`, gorm dbresolver |
 | MongoDB | `mongox` | mongo-driver v2 | mongo-driver |
 | Migrations | `migrate` | goose | goose, golang-migrate |
 | Server-sent events | `sse` | | r3labs/sse, go-sse |

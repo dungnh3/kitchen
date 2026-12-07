@@ -80,3 +80,97 @@ func TestSharedPool(t *testing.T) {
 		t.Fatalf("count = %d, %v", n, err)
 	}
 }
+
+func TestOpenNilReplica(t *testing.T) {
+	// The nil replica is refused before the primary pool is touched.
+	if _, err := pgxgorm.Open(&pgxpool.Pool{}, pgxgorm.Options{Replicas: []*pgxpool.Pool{nil}}); err == nil {
+		t.Fatal("want error")
+	}
+}
+
+func TestCloseNil(t *testing.T) {
+	if err := pgxgorm.Close(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReplicas routes reads to the replica pool and writes, transactions and
+// Primary(db) to the primary. Both pools point at one server and differ only
+// in application_name, which tells which pool ran a query.
+func TestReplicas(t *testing.T) {
+	if testing.Short() || os.Getenv("KITCHEN_SKIP_DOCKER") != "" {
+		t.Skip("docker tests disabled")
+	}
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+	ctx := context.Background()
+	c, err := tcpostgres.Run(ctx, "postgres:18-alpine",
+		tcpostgres.WithDatabase("app"), tcpostgres.WithUsername("app"), tcpostgres.WithPassword("app"),
+		tcpostgres.BasicWaitStrategies())
+	testcontainers.CleanupContainer(t, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPool := func(name string) *pgxpool.Pool {
+		url, err := c.ConnectionString(ctx, "sslmode=disable", "application_name="+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := pgxpool.New(ctx, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	primary, replica := newPool("primary"), newPool("replica")
+
+	db, err := pgxgorm.Open(primary, pgxgorm.Options{Replicas: []*pgxpool.Pool{replica}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := pgxgorm.Close(db); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := db.AutoMigrate(&Item{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&Item{Name: "a"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	appName := func(q *gorm.DB) string {
+		t.Helper()
+		var name string
+		if err := q.Model(&Item{}).Select("current_setting('application_name')").Limit(1).Scan(&name).Error; err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	tests := []struct {
+		name string
+		got  func() string
+		want string
+	}{
+		{"read", func() string { return appName(db.WithContext(ctx)) }, "replica"},
+		{"primary", func() string { return appName(pgxgorm.Primary(db.WithContext(ctx))) }, "primary"},
+		{"transaction", func() string {
+			var name string
+			if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				name = appName(tx)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return name
+		}, "primary"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.got(); got != tt.want {
+				t.Fatalf("query ran on %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

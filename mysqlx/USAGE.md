@@ -353,6 +353,22 @@ _ = gdb
   `gorm.ErrDuplicatedKey` and friends, so the mapping is lost.
 - `gormlog.Config.LogParams` writes parameter values into logs. Keep it off
   outside local debugging: values often hold personal data.
+- **Read replicas.** Open each replica with `mysqlx.Open` (so TLS and
+  telemetry match the primary) and pass them in `Options.Replicas`. Reads
+  outside a transaction go to a random replica; writes and transactions go to
+  the primary. Replicas lag: read through `mysqlgorm.Primary(gdb)` when the
+  read must see a write made just before. You keep owning and closing every
+  `*sql.DB`. Do not import `gorm.io/plugin/dbresolver` yourself (D7).
+
+```go
+gdb, err := mysqlgorm.Open(primary, mysqlgorm.Options{Replicas: []*sql.DB{replica}})
+if err != nil {
+	return
+}
+var n int64
+gdb.WithContext(ctx).Table("users").Count(&n)                    // a replica
+mysqlgorm.Primary(gdb.WithContext(ctx)).Table("users").Count(&n) // the primary, after a write
+```
 
 ## Testing
 

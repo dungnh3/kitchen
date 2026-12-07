@@ -343,8 +343,27 @@ db.WithContext(ctx).Table("orders").Count(&count)
   values can hold personal data and secrets.
 - **Config.** `Options.Config` is the base `*gorm.Config`. Its `Logger`, when
   set, wins over `Options.Log`.
-- **Closing.** Closing the gorm `*sql.DB` does not close the pool. Close the
-  pool yourself.
+- **Closing.** `pgxgorm.Close(db)` releases the `database/sql` handles that
+  `Open` wraps around the pools (primary and replicas). It never closes a
+  pool: close the pools yourself, after `Close`.
+- **Read replicas.** Open each replica with `pgx.Open` (so TLS and telemetry
+  match the primary) and pass the pools in `Options.Replicas`. Reads outside
+  a transaction go to a random replica; writes and transactions go to the
+  primary. Replicas lag: read through `pgxgorm.Primary(db)` when the read
+  must see a write made just before. Do not import `gorm.io/plugin/dbresolver`
+  yourself (D7); `Options.Replicas` and `Primary` cover it.
+
+```go
+db, err := pgxgorm.Open(primary, pgxgorm.Options{Replicas: []*pgxpool.Pool{replica}})
+if err != nil {
+	return
+}
+defer func() { _ = pgxgorm.Close(db) }() // releases the handles, not the pools
+
+var count int64
+db.WithContext(ctx).Table("orders").Count(&count)                  // a replica
+pgxgorm.Primary(db.WithContext(ctx)).Table("orders").Count(&count) // the primary, after a write
+```
 - **Errors.** `pgxgorm.MapError` is `pgx.MapError` plus
   `gorm.ErrRecordNotFound` → `errs.ErrNotFound`:
 

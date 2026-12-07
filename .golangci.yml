@@ -220,6 +220,11 @@ linters:
           deny:
             - pkg: gorm.io/driver/postgres
               desc: "D7 SQL: kitchen/pgx/gorm"
+        d7-dbresolver:
+          files: ["$all", "!**/pgx/gorm/**", "!**/mysqlx/gorm/**", "!$test"]
+          deny:
+            - pkg: gorm.io/plugin/dbresolver
+              desc: "D7 SQL: read replicas through kitchen/pgx/gorm or kitchen/mysqlx/gorm Options.Replicas, Primary(db) for the primary"
         d7-mongox:
           files: ["$all", "!**/mongox/**", "!$test"]
           deny:

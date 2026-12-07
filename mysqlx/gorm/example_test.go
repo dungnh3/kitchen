@@ -2,6 +2,7 @@ package mysqlgorm_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -74,4 +75,28 @@ func ExampleMapError() {
 	err := mysqlgorm.MapError(fmt.Errorf("find user: %w", gorm.ErrRecordNotFound))
 	fmt.Println(errors.Is(err, errs.ErrNotFound), errs.HTTPStatus(err))
 	// Output: true 404
+}
+
+// Reads go to a replica; writes, transactions and Primary(db) go to the
+// primary. Every handle comes from mysqlx.Open, so TLS and telemetry match.
+func ExampleOpen_replicas() {
+	ctx := context.Background()
+	primary, err := mysqlx.Open(ctx, mysqlx.Config{DSN: os.Getenv("MYSQL_DSN")})
+	if err != nil {
+		return
+	}
+	defer func() { _ = primary.Close() }()
+	replica, err := mysqlx.Open(ctx, mysqlx.Config{DSN: os.Getenv("MYSQL_REPLICA_DSN")})
+	if err != nil {
+		return
+	}
+	defer func() { _ = replica.Close() }()
+
+	gdb, err := mysqlgorm.Open(primary, mysqlgorm.Options{Replicas: []*sql.DB{replica}})
+	if err != nil {
+		return
+	}
+	var n int64
+	gdb.WithContext(ctx).Table("users").Count(&n)                    // a replica
+	mysqlgorm.Primary(gdb.WithContext(ctx)).Table("users").Count(&n) // the primary, after a write
 }
