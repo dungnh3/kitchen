@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/pubsub"
 	"github.com/dungnh3/kitchen/pubsub/memory"
@@ -37,7 +37,7 @@ func TestClaimRunOfKey(t *testing.T) {
 		&pubsub.Message{Key: "k", Data: []byte("k3")},
 		&pubsub.Message{Key: "j", Data: []byte("j1")},
 		&pubsub.Message{Key: "k", Data: []byte("k4")})
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := pool.tx(ctx, func(tx *gorm.DB) error {
 		return s.Enqueue(ctx, tx, "other-topic", &pubsub.Message{Key: "k", Data: []byte("k5")})
 	}); err != nil {
 		t.Fatal(err)
@@ -137,11 +137,11 @@ func TestEnqueueSerialisesSameKeyWriters(t *testing.T) {
 	s, pool := newStore(t)
 	ctx := context.Background()
 
-	txA, err := pool.Begin(ctx)
-	if err != nil {
+	txA := pool.db.WithContext(ctx).Begin()
+	if err := txA.Error; err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = txA.Rollback(ctx) }()
+	defer func() { _ = txA.Rollback() }()
 	if err := s.Enqueue(ctx, txA, "orders", &pubsub.Message{Key: "k", Data: []byte("A")}); err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +149,8 @@ func TestEnqueueSerialisesSameKeyWriters(t *testing.T) {
 	pidReady := make(chan struct{})
 	doneB := make(chan error, 1)
 	go func() {
-		doneB <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			if err := tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pidB); err != nil {
+		doneB <- pool.tx(ctx, func(tx *gorm.DB) error {
+			if err := tx.Raw("SELECT pg_backend_pid()").Scan(&pidB).Error; err != nil {
 				close(pidReady)
 				return err
 			}
@@ -185,7 +185,7 @@ wait:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := txA.Commit(ctx); err != nil {
+	if err := txA.Commit().Error; err != nil {
 		t.Fatal(err)
 	}
 	if !doneBefore {
@@ -222,7 +222,7 @@ func TestEnqueueKeyLocksDoNotDeadlock(t *testing.T) {
 				for _, k := range keys {
 					msgs = append(msgs, &pubsub.Message{Key: k, Data: []byte(k)})
 				}
-				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return s.Enqueue(ctx, tx, "orders", msgs...) }); err != nil {
+				if err := pool.tx(ctx, func(tx *gorm.DB) error { return s.Enqueue(ctx, tx, "orders", msgs...) }); err != nil {
 					errc <- err
 					return
 				}

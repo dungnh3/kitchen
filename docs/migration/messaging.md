@@ -360,6 +360,23 @@ Settlement, ordering and wire changes (contracts with services):
   concurrent waiters (one blocked connection each), preferably a client
   dedicated to the broker.
 
+### 3.2 `outbox/pgx` on gorm (2026-12)
+
+The store moved to gorm, like the jobs drivers. The table, `Schema()`,
+claim fencing, `KeyLockID`, the `outbox-id` attribute and the settlement
+semantics are unchanged.
+
+| Before | After |
+|---|---|
+| `outboxpgx.New(pool *pgxpool.Pool, ...)` | `outboxpgx.New(db *gorm.DB, ...)`, `db` from `pgxgorm.Open` |
+| `Enqueue(ctx, tx jpgx.Tx, ...)` | `Enqueue(ctx, tx *gorm.DB, ...)` with the `tx` of gorm's `Transaction`; a DB not in a transaction is refused |
+| `outboxpgx.WithLogger` | removed (the store no longer logs) |
+| `Store.Listen`, `Store.Wake` (`LISTEN`/`NOTIFY` on `<table>_events`) | removed: the relay polls (`outbox.WithPollInterval`, default 1s) |
+
+A message can now wait up to one poll interval before the relay publishes
+it. Lower `WithPollInterval` if that matters. With read replicas, the store
+still uses the primary.
+
 ## 4. Recipes
 
 Single-message subscriber (old `multi_async`):

@@ -1,16 +1,18 @@
-// Package pgx implements an [outbox.Store] on PostgreSQL with
-// github.com/jackc/pgx/v5.
+// Package pgx implements an [outbox.Store] on PostgreSQL through gorm
+// (open the *gorm.DB with [github.com/dungnh3/kitchen/pgx/gorm.Open]).
 //
 // Write messages in the same transaction as the business data:
 //
-//	err := jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
-//	    if _, err := tx.Exec(ctx, "INSERT INTO orders ...", ...); err != nil {
+//	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+//	    if err := tx.Create(&order).Error; err != nil {
 //	        return err
 //	    }
 //	    return store.Enqueue(ctx, tx, "orders", msg)
 //	})
 //
-// and run an [outbox.Relay] (optionally with [Store.Listen] for low latency).
+// and run an [outbox.Relay], which polls the table (see
+// [outbox.WithPollInterval]). The store runs its own SQL on the *gorm.DB's
+// connection, so with read replicas it still uses the primary.
 // Rows are claimed with FOR UPDATE SKIP LOCKED; for a non-empty ordering key
 // a relay claims a run of rows only by locking the key's oldest row, so
 // per-key order holds with any number of relays. Each claim gets a new
@@ -37,16 +39,14 @@ import (
 	"time"
 
 	jpgx "github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/errs"
-	"github.com/dungnh3/kitchen/log"
 	"github.com/dungnh3/kitchen/pgx"
 	"github.com/dungnh3/kitchen/pubsub"
 	"github.com/dungnh3/kitchen/pubsub/outbox"
-	"github.com/dungnh3/kitchen/timex"
 )
 
 // Option configures a Store.
@@ -60,40 +60,30 @@ func WithTable(name string) Option { return func(s *Store) { s.table = name } }
 // enqueuing transaction in the message attributes (default: the global one).
 func WithPropagator(p propagation.TextMapPropagator) Option { return func(s *Store) { s.prop = p } }
 
-// WithLogger sets the logger (nil means log.Default()).
-func WithLogger(l *log.Logger) Option { return func(s *Store) { s.log = l } }
-
 // Store is a Postgres outbox store.
 type Store struct {
-	pool    *pgxpool.Pool
-	table   string
-	ident   string // sanitized table identifier
-	channel string // sanitized NOTIFY channel identifier
-	chanRaw string
-	prop    propagation.TextMapPropagator
-	log     *log.Logger
-	wake    chan struct{}
+	db    *gorm.DB
+	table string
+	ident string // sanitized table identifier
+	prop  propagation.TextMapPropagator
 
 	mu     sync.Mutex
 	cursor string // ordering key after which the next claim's key scan starts
-
-	listenOnceFn func(ctx context.Context, onListen func()) error // listenOnce; replaced in tests
 }
 
-var (
-	_ outbox.Store = (*Store)(nil)
-	_ outbox.Waker = (*Store)(nil)
-)
+var _ outbox.Store = (*Store)(nil)
 
 var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$`)
 
-// New returns a Store using pool, which the caller owns. Create it with
-// [github.com/dungnh3/kitchen/pgx.Open] (tracing, metrics, sane pool limits).
-func New(pool *pgxpool.Pool, opts ...Option) (*Store, error) {
-	if pool == nil {
-		return nil, errors.New("outbox/pgx: nil pool")
+// New returns a Store using db, which the caller owns. Open it with
+// [github.com/dungnh3/kitchen/pgx/gorm.Open] on a pool from
+// [github.com/dungnh3/kitchen/pgx.Open] (TLS, tracing, metrics, sane pool
+// limits).
+func New(db *gorm.DB, opts ...Option) (*Store, error) {
+	if db == nil {
+		return nil, errors.New("outbox/pgx: nil db")
 	}
-	s := &Store{pool: pool, table: "kitchen_outbox", wake: make(chan struct{}, 1)}
+	s := &Store{db: db, table: "kitchen_outbox"}
 	for _, o := range opts {
 		o(s)
 	}
@@ -101,14 +91,18 @@ func New(pool *pgxpool.Pool, opts ...Option) (*Store, error) {
 		return nil, fmt.Errorf("outbox/pgx: invalid table name %q", s.table)
 	}
 	s.ident = jpgx.Identifier(strings.Split(s.table, ".")).Sanitize()
-	s.chanRaw = strings.ReplaceAll(s.table, ".", "_") + "_events"
-	s.channel = jpgx.Identifier{s.chanRaw}.Sanitize()
 	if s.prop == nil {
 		s.prop = otel.GetTextMapPropagator()
 	}
-	s.log = log.OrDefault(s.log)
-	s.listenOnceFn = s.listenOnce
 	return s, nil
+}
+
+// conn returns the connection pool of db for ctx. The store runs its own
+// SQL on it (native $n placeholders, pgx array encoding), which bypasses
+// gorm's callbacks and so any read-replica routing: the outbox always runs
+// on the primary.
+func conn(ctx context.Context, db *gorm.DB) gorm.ConnPool {
+	return db.WithContext(ctx).Statement.ConnPool
 }
 
 // Schema returns the DDL for the outbox table and its indexes. It is
@@ -155,12 +149,13 @@ CREATE INDEX IF NOT EXISTS %[3]s ON %[1]s (id) WHERE ordering_key = '' AND dead_
 // CreateTable executes Schema. Prefer running Schema through your migration
 // tool in production.
 func (s *Store) CreateTable(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, s.Schema())
+	_, err := conn(ctx, s.db).ExecContext(ctx, s.Schema())
 	return pgx.MapError(err)
 }
 
-// Enqueue inserts msgs for topic within tx and notifies listening relays on
-// commit. The trace context of ctx is stored in the attributes (unless a
+// Enqueue inserts msgs for topic within tx, a *gorm.DB inside a transaction
+// (the tx argument of gorm's Transaction); it refuses a DB that is not in
+// one. The trace context of ctx is stored in the attributes (unless a
 // message already carries one). msgs are not modified.
 //
 // Before inserting, Enqueue takes a transaction-level advisory lock for each
@@ -173,9 +168,13 @@ func (s *Store) CreateTable(ctx context.Context) error {
 // keyed messages of a transaction in one call, or across calls take keys in
 // a consistent order (Postgres aborts one side of a deadlock with SQLSTATE
 // 40P01).
-func (s *Store) Enqueue(ctx context.Context, tx jpgx.Tx, topic string, msgs ...*pubsub.Message) error {
+func (s *Store) Enqueue(ctx context.Context, tx *gorm.DB, topic string, msgs ...*pubsub.Message) error {
 	if tx == nil || topic == "" {
 		return errors.New("outbox/pgx: nil tx or empty topic")
+	}
+	c := conn(ctx, tx)
+	if _, ok := c.(gorm.TxCommitter); !ok {
+		return errors.New("outbox/pgx: tx is not in a transaction")
 	}
 	if len(msgs) == 0 {
 		return nil
@@ -212,18 +211,15 @@ func (s *Store) Enqueue(ctx context.Context, tx jpgx.Tx, topic string, msgs ...*
 		locks = slices.Compact(locks)
 		// unnest emits the array in order, so the locks are taken in
 		// ascending order.
-		if _, err := tx.Exec(ctx, "SELECT count(pg_advisory_xact_lock(l)) FROM unnest($1::bigint[]) AS u(l)", locks); err != nil {
+		if _, err := c.ExecContext(ctx, "SELECT count(pg_advisory_xact_lock(l)) FROM unnest($1::bigint[]) AS u(l)", locks); err != nil {
 			return pgx.MapError(fmt.Errorf("outbox/pgx: lock keys: %w", err))
 		}
 	}
 	q := fmt.Sprintf(`INSERT INTO %s (topic, ordering_key, payload, attributes)
 SELECT $1, u.k, u.p, u.a::jsonb FROM unnest($2::text[], $3::bytea[], $4::text[]) WITH ORDINALITY AS u(k, p, a, n)
 ORDER BY u.n`, s.ident)
-	if _, err := tx.Exec(ctx, q, topic, keys, payloads, attrs); err != nil {
+	if _, err := c.ExecContext(ctx, q, topic, keys, payloads, attrs); err != nil {
 		return pgx.MapError(fmt.Errorf("outbox/pgx: enqueue: %w", err))
-	}
-	if _, err := tx.Exec(ctx, "SELECT pg_notify($1, '')", s.chanRaw); err != nil {
-		return pgx.MapError(fmt.Errorf("outbox/pgx: notify: %w", err))
 	}
 	return nil
 }
@@ -355,26 +351,7 @@ func (s *Store) Claim(ctx context.Context, limit int, lease time.Duration) ([]ou
 	s.mu.Lock()
 	cursor := s.cursor
 	s.mu.Unlock()
-	rows, err := s.pool.Query(ctx, s.claimQuery(), limit, lease.Milliseconds(), cursor, limit*ageWindowFactor)
-	if err != nil {
-		return nil, pgx.MapError(fmt.Errorf("outbox/pgx: claim: %w", err))
-	}
-	next := ""
-	recs, err := jpgx.CollectRows(rows, func(row jpgx.CollectableRow) (outbox.Record, error) {
-		var r outbox.Record
-		var key string
-		var payload []byte
-		var attrs map[string]string
-		var byKey bool
-		if err := row.Scan(&r.ID, &r.Topic, &key, &payload, &attrs, &r.Attempts, &r.Claim, &byKey); err != nil {
-			return r, err
-		}
-		if byKey && key > next {
-			next = key
-		}
-		r.Message = &pubsub.Message{Key: key, Data: payload, Attributes: attrs}
-		return r, nil
-	})
+	recs, next, err := s.claim(ctx, limit, lease, cursor)
 	if err != nil {
 		return nil, pgx.MapError(fmt.Errorf("outbox/pgx: claim: %w", err))
 	}
@@ -385,6 +362,40 @@ func (s *Store) Claim(ctx context.Context, limit int, lease time.Duration) ([]ou
 	s.mu.Unlock()
 	slices.SortFunc(recs, func(a, b outbox.Record) int { return cmp.Compare(a.ID, b.ID) })
 	return recs, nil
+}
+
+// claim runs the claim statement and returns the records plus the next key
+// cursor.
+func (s *Store) claim(ctx context.Context, limit int, lease time.Duration, cursor string) ([]outbox.Record, string, error) {
+	rows, err := conn(ctx, s.db).QueryContext(ctx, s.claimQuery(), limit, lease.Milliseconds(), cursor, limit*ageWindowFactor)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = rows.Close() }()
+	next := ""
+	var recs []outbox.Record
+	for rows.Next() {
+		var r outbox.Record
+		var key string
+		var payload, rawAttrs []byte
+		var byKey bool
+		if err := rows.Scan(&r.ID, &r.Topic, &key, &payload, &rawAttrs, &r.Attempts, &r.Claim, &byKey); err != nil {
+			return nil, "", err
+		}
+		var attrs map[string]string
+		if err := json.Unmarshal(rawAttrs, &attrs); err != nil {
+			return nil, "", fmt.Errorf("attributes of row %d: %w", r.ID, err)
+		}
+		if byKey && key > next {
+			next = key
+		}
+		if payload == nil {
+			payload = []byte{}
+		}
+		r.Message = &pubsub.Message{Key: key, Data: payload, Attributes: attrs}
+		recs = append(recs, r)
+	}
+	return recs, next, rows.Err()
 }
 
 // Sent implements [outbox.Store]: sent rows are deleted.
@@ -442,11 +453,7 @@ func (s *Store) settle(ctx context.Context, op string, refs []outbox.Ref, q stri
 	for i, r := range refs {
 		ids[i], claims[i] = r.ID, r.Claim
 	}
-	rows, err := s.pool.Query(ctx, q, append([]any{ids, claims}, args...)...)
-	if err != nil {
-		return pgx.MapError(fmt.Errorf("outbox/pgx: %s: %w", op, err))
-	}
-	done, err := jpgx.CollectRows(rows, jpgx.RowTo[int64])
+	done, err := s.settled(ctx, q, append([]any{ids, claims}, args...))
 	if err != nil {
 		return pgx.MapError(fmt.Errorf("outbox/pgx: %s: %w", op, err))
 	}
@@ -460,6 +467,24 @@ func (s *Store) settle(ctx context.Context, op string, refs []outbox.Ref, q stri
 		}
 	}
 	return &outbox.ClaimLostError{IDs: lost}
+}
+
+// settled runs q and returns the ids it reports.
+func (s *Store) settled(ctx context.Context, q string, args []any) ([]int64, error) {
+	rows, err := conn(ctx, s.db).QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // delayUntil converts retryAt into a delay from now in microseconds, which
@@ -478,57 +503,4 @@ func truncErr(err error) string {
 		msg = msg[:1000] // may split a rune; Postgres text must be valid UTF-8
 	}
 	return strings.ToValidUTF8(msg, "")
-}
-
-// Wake implements [outbox.Waker]. It fires only while Listen runs.
-func (s *Store) Wake() <-chan struct{} { return s.wake }
-
-// Listen LISTENs for enqueue notifications on a dedicated connection and
-// signals Wake until ctx is cancelled (then it returns nil). It reconnects
-// with backoff on errors; the backoff starts over once LISTEN succeeds.
-func (s *Store) Listen(ctx context.Context) error {
-	for attempt := 1; ; attempt++ {
-		err := s.listenOnceFn(ctx, func() { attempt = 0 })
-		if ctx.Err() != nil {
-			return nil
-		}
-		backoff := timex.Backoff(100*time.Millisecond, 30*time.Second, attempt)
-		s.log.WarnContext(ctx, "outbox/pgx: listen failed", log.Err(err), log.Duration("retry_in", backoff))
-		t := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return nil
-		case <-t.C:
-		}
-	}
-}
-
-// listenOnce LISTENs on one connection until an error; it calls onListen
-// once LISTEN has succeeded.
-func (s *Store) listenOnce(ctx context.Context, onListen func()) error {
-	conn, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	// A connection that was LISTENing must not go back to the pool.
-	defer func() { _ = conn.Hijack().Close(context.WithoutCancel(ctx)) }()
-	if _, err := conn.Exec(ctx, "LISTEN "+s.channel); err != nil {
-		return err
-	}
-	onListen()
-	s.signal() // catch up on anything enqueued before LISTEN
-	for {
-		if _, err := conn.Conn().WaitForNotification(ctx); err != nil {
-			return err
-		}
-		s.signal()
-	}
-}
-
-func (s *Store) signal() {
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
 }

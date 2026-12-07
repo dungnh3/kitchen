@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/dungnh3/kitchen/log"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
 )
 
 // TestClaimPlanUsesKeyIndex builds a backlog with a blocked hot key (the
@@ -30,8 +30,13 @@ func TestClaimPlanUsesKeyIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	db, err := pgxgorm.Open(pool, pgxgorm.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pgxgorm.Close(db) }()
 	table := fmt.Sprintf("outbox_plan_%d", time.Now().UnixNano())
-	s, err := New(pool, WithTable(table), WithLogger(log.Discard()))
+	s, err := New(db, WithTable(table))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,8 +16,10 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/goleak"
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/log"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
 	"github.com/dungnh3/kitchen/pubsub"
 	"github.com/dungnh3/kitchen/pubsub/memory"
 	"github.com/dungnh3/kitchen/pubsub/outbox"
@@ -30,11 +32,14 @@ var quiet = log.Discard()
 
 func TestTableNameValidation(t *testing.T) {
 	for _, name := range []string{"x; DROP TABLE users", "a-b", "1abc", `"q"`, "a.b.c", ""} {
-		if _, err := outboxpgx.New(&pgxpool.Pool{}, outboxpgx.WithTable(name)); err == nil {
+		if _, err := outboxpgx.New(&gorm.DB{}, outboxpgx.WithTable(name)); err == nil {
 			t.Errorf("table %q accepted", name)
 		}
 	}
-	s, err := outboxpgx.New(&pgxpool.Pool{}, outboxpgx.WithTable("app.events_outbox"))
+	if _, err := outboxpgx.New(nil); err == nil {
+		t.Error("nil db accepted")
+	}
+	s, err := outboxpgx.New(&gorm.DB{}, outboxpgx.WithTable("app.events_outbox"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +48,19 @@ func TestTableNameValidation(t *testing.T) {
 	}
 }
 
+// testDB is the pool for raw checks plus the gorm DB the store runs on.
+type testDB struct {
+	*pgxpool.Pool
+	db *gorm.DB
+}
+
+// tx runs fn in a gorm transaction.
+func (d *testDB) tx(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	return d.db.WithContext(ctx).Transaction(fn)
+}
+
 // newStore connects to KITCHEN_TEST_PG_DSN and creates a fresh table.
-func newStore(t *testing.T) (*outboxpgx.Store, *pgxpool.Pool) {
+func newStore(t *testing.T) (*outboxpgx.Store, *testDB) {
 	t.Helper()
 	dsn := os.Getenv("KITCHEN_TEST_PG_DSN")
 	if dsn == "" {
@@ -56,8 +72,13 @@ func newStore(t *testing.T) (*outboxpgx.Store, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	db, err := pgxgorm.Open(pool, pgxgorm.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pgxgorm.Close(db) })
 	table := fmt.Sprintf("outbox_test_%d", time.Now().UnixNano())
-	s, err := outboxpgx.New(pool, outboxpgx.WithTable(table), outboxpgx.WithLogger(quiet),
+	s, err := outboxpgx.New(db, outboxpgx.WithTable(table),
 		outboxpgx.WithPropagator(propagation.TraceContext{}))
 	if err != nil {
 		t.Fatal(err)
@@ -66,13 +87,13 @@ func newStore(t *testing.T) (*outboxpgx.Store, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP TABLE "+pgx.Identifier{table}.Sanitize()) })
-	return s, pool
+	return s, &testDB{Pool: pool, db: db}
 }
 
-func enqueue(ctx context.Context, t *testing.T, pool *pgxpool.Pool, s *outboxpgx.Store, commit bool, msgs ...*pubsub.Message) {
+func enqueue(ctx context.Context, t *testing.T, pool *testDB, s *outboxpgx.Store, commit bool, msgs ...*pubsub.Message) {
 	t.Helper()
 	errRollback := errors.New("rollback")
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pool.tx(ctx, func(tx *gorm.DB) error {
 		if err := s.Enqueue(ctx, tx, "orders", msgs...); err != nil {
 			return err
 		}
@@ -83,6 +104,16 @@ func enqueue(ctx context.Context, t *testing.T, pool *pgxpool.Pool, s *outboxpgx
 	})
 	if err != nil && !errors.Is(err, errRollback) {
 		t.Fatal(err)
+	}
+}
+
+// Enqueue refuses a DB outside a transaction: it would commit the messages
+// on their own, apart from the business write.
+func TestEnqueueRefusesNoTransaction(t *testing.T) {
+	s, pool := newStore(t)
+	err := s.Enqueue(context.Background(), pool.db, "orders", &pubsub.Message{Data: []byte("x")})
+	if err == nil || !strings.Contains(err.Error(), "not in a transaction") {
+		t.Fatalf("Enqueue outside a transaction = %v", err)
 	}
 }
 
@@ -155,19 +186,18 @@ func TestDeadRowReleasesKey(t *testing.T) {
 	}
 }
 
-func TestRelayEndToEndWithListen(t *testing.T) {
+func TestRelayEndToEnd(t *testing.T) {
 	s, pool := newStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	broker := memory.New()
 	sub, _ := broker.Subscribe("orders", "test")
-	relay, err := outbox.NewRelay(s, broker, outbox.WithPollInterval(time.Hour), outbox.WithLogger(quiet))
+	relay, err := outbox.NewRelay(s, broker, outbox.WithPollInterval(20*time.Millisecond), outbox.WithLogger(quiet))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	wg.Go(func() { _ = s.Listen(ctx) })
 	wg.Go(func() { _ = relay.Run(ctx) })
 
 	tp := sdktrace.NewTracerProvider()
@@ -184,7 +214,7 @@ func TestRelayEndToEndWithListen(t *testing.T) {
 		rcancel()
 	})
 	if got == nil {
-		t.Fatal("relay did not publish (LISTEN/NOTIFY wake-up)")
+		t.Fatal("relay did not publish")
 	}
 	if string(got.Data) != "created" || got.Key != "c1" || got.Attributes["a"] != "1" || got.Attributes[outbox.IDAttribute] != "1" {
 		t.Fatalf("got %+v", got)

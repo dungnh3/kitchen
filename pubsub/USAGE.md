@@ -270,19 +270,23 @@ if err != nil {
 	return
 }
 defer pool.Close()
-store, _ := outboxpgx.New(pool)
+db, err := pgxgorm.Open(pool, pgxgorm.Options{})
+if err != nil {
+	logger.ErrorContext(ctx, "startup failed", log.Err(err))
+	return
+}
+store, _ := outboxpgx.New(db)
 
 // Business write and message in one transaction.
-err = jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
-	if _, err := tx.Exec(ctx, "UPDATE accounts SET balance = balance - 10 WHERE id = 1"); err != nil {
+err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := tx.Exec("UPDATE accounts SET balance = balance - 10 WHERE id = 1").Error; err != nil {
 		return err
 	}
 	return store.Enqueue(ctx, tx, "payments", &pubsub.Message{Key: "account-1", Data: []byte(`{"debit":10}`)})
 })
 
 var publisher pubsub.Publisher = memory.New() // e.g. gcp.NewPublisher(client)
-relay, _ := outbox.NewRelay(store, publisher)
-go func() { _ = store.Listen(ctx) }()
+relay, _ := outbox.NewRelay(store, publisher) // polls every second by default
 _ = relay.Run(ctx)
 ```
 
@@ -295,8 +299,11 @@ _ = relay.Run(ctx)
   consistent order, avoids deadlocks).
 - Every relayed message carries `outbox-id` (the record ID). Delivery is at
   least once; deduplicate on it.
-- `Listen` wakes the relay on `LISTEN/NOTIFY` instead of waiting for the
-  next poll.
+- The store runs on gorm (`pgx/gorm`). `Enqueue` takes the `tx` of gorm's
+  `Transaction` and refuses a DB that is not in a transaction. The outbox
+  always uses the primary, even when the DB has read replicas.
+- The relay polls the table (`outbox.WithPollInterval`, default 1s); a
+  message waits up to one interval before it is published.
 - The trace context of the enqueuing transaction travels with the message.
 - `outbox.WithMaxAttempts(n)` marks a record dead after `n` counted
   failures, and so does an error wrapping `ErrPermanent`. Transient broker

@@ -39,7 +39,7 @@ schema registries, exactly-once semantics.
 | `pubsub/gcp/` | submodule | Pub/Sub v2 Publisher + Source | `cloud.google.com/go/pubsub/v2` v2.9.0 |
 | `pubsub/kafka/` | submodule | franz-go Publisher + Source | `github.com/twmb/franz-go` v1.22.3 |
 | `pubsub/sqs/` | submodule | SQS Publisher + Source | `aws-sdk-go-v2/service/sqs` v1.53.0 |
-| `pubsub/outbox/pgx/` | submodule | Postgres `Store` + `Enqueue` | `github.com/jackc/pgx/v5` v5.13.0 |
+| `pubsub/outbox/pgx/` | submodule | Postgres `Store` + `Enqueue` | `pgx/gorm` (gorm v1.31.2), `github.com/jackc/pgx/v5` v5.13.0 |
 | `pubsub/reply/redis/` | submodule | Redis `Broker` | `github.com/redis/go-redis/v9` v9.23.0 |
 | `lease/redis/` | submodule | Redis `Locker` | `github.com/redis/go-redis/v9` v9.23.0 |
 
@@ -202,13 +202,15 @@ func NewRelay(store Store, pub pubsub.Publisher, opts ...RelayOption) (*Relay, e
 func (r *Relay) Run(ctx context.Context) error
 
 // submodule: pubsub/outbox/pgx
-func New(pool *pgxpool.Pool, opts ...Option) (*Store, error)
-func (s *Store) Enqueue(ctx context.Context, tx jpgx.Tx, topic string, msgs ...*pubsub.Message) error
+func New(db *gorm.DB, opts ...Option) (*Store, error)
+func (s *Store) Enqueue(ctx context.Context, tx *gorm.DB, topic string, msgs ...*pubsub.Message) error // tx must be in a transaction
 func (s *Store) CreateTable(ctx context.Context) error
 ```
 
-- `Enqueue` writes inside the caller's transaction, injects the trace context
-  and `pg_notify`s the relay. Table name is validated as an SQL identifier.
+- `Enqueue` writes inside the caller's gorm transaction (it refuses a DB
+  outside one) and injects the trace context. Table name is validated as an
+  SQL identifier. The store runs its SQL on the DB's connection pool, so it
+  uses the primary even with read replicas (2026-12, gorm move).
 - `Enqueue` takes `pg_advisory_xact_lock(KeyLockID(key))` per distinct key
   (sorted), so same-key transactions commit in id order (review 2026-11-22,
   M7); a row committed out of id order could otherwise be claimed while a
@@ -229,8 +231,9 @@ func (s *Store) CreateTable(ctx context.Context) error
   failure so the retried head goes first. A record whose publish error wraps `pubsub.ErrPermanent`,
   or that failed `WithMaxAttempts(n)` times (default 0 = unlimited), is marked
   dead (pgx: `dead_at`, row kept for inspection/replay); dead rows are not
-  claimed and no longer block their key (review 2026-11-21, G2-3). LISTEN/NOTIFY wakes the relay; polling (default 1s) is the
-  fallback.
+  claimed and no longer block their key (review 2026-11-21, G2-3). The relay
+  polls (default 1s); LISTEN/NOTIFY was removed with the move to gorm
+  (2026-12).
 
 ## 6. Request/reply (`pubsub/reply`)
 
@@ -292,7 +295,7 @@ decision below can be revisited.
 | M12 | Lease on Redis with fencing tokens | Postgres; both; k8s Lease | light dep, fencing, testable with miniredis |
 | M13 | Drop scheduler; merge syncmsg into pubsub | redesign scheduler; keep syncmsg separate | one engine; schedulers are a solved problem elsewhere |
 | M14 | Layout `pubsub/*` + `lease/*` | top-level outbox/reply/lease; `messaging/*` | matches D6, short import paths |
-| M15 | Outbox driver pgx/v5, `Enqueue(ctx, jpgx.Tx, …)` | database/sql; minimal Execer interface | LISTEN/NOTIFY, performance |
+| M15 | Outbox driver on gorm (`pgx/gorm`), `Enqueue(ctx, *gorm.DB, …)`; replaced pgx/v5 `jpgx.Tx` in 2026-12 | pgx/v5 with LISTEN/NOTIFY (earlier choice) | Services access the database through gorm only (owner, 2026-12-07); polling replaces NOTIFY |
 | M16 | `Publish(ctx, topic, msgs...) ([]string, error)` only | + PublishAsync; single message | smallest stable interface; still batches |
 | M17 | `[]byte` payload + `JSON[T]` helper | generic Subscriber[T]; bytes only | no generics leaking into backends; typed handlers when wanted |
 | M18 | Outbox claims only the head row per key (2026-11-22: the head's run, see §5) | single active relay; advisory locks | race-free per-key order with N relays (security/correctness) |
