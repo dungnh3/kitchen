@@ -1,24 +1,27 @@
 // Package pgx is the PostgreSQL driver of [github.com/dungnh3/kitchen/jobs],
-// on a pool from [github.com/dungnh3/kitchen/pgx.Open].
+// on a *gorm.DB from [github.com/dungnh3/kitchen/pgx/gorm.Open].
 //
-//	drv, err := jobspgx.New(pool, jobspgx.WithTable("emails_jobs"))
-//	client, err := jobs.NewClient[jpgx.Tx](drv, jobs.WithRegistry(reg))
+//	drv, err := jobspgx.New(db, jobspgx.WithTable("emails_jobs"))
+//	client, err := jobs.NewClient[*gorm.DB](drv, jobs.WithRegistry(reg))
 //
-//	err = jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
+//	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 //	    // business writes ...
 //	    _, err := client.InsertTx(ctx, tx, SendWelcome{UserID: id}, nil)
 //	    return err
 //	})
 //
-// Jobs are claimed with FOR UPDATE SKIP LOCKED. Every insert sends a NOTIFY
-// when its transaction commits, and [Driver.Listen] (which the client runs)
-// turns it into an immediate wake-up; polling remains the fallback. Create
-// the table with the SQL of [Driver.Schema] in a migration.
+// The driver runs its own SQL on the connection behind the *gorm.DB (the
+// primary when the DB has read replicas, the transaction for InsertTx). Jobs
+// are claimed with FOR UPDATE SKIP LOCKED; idle workers poll
+// ([jobs.WithPollInterval], default 1s) and a client wakes its own fetchers
+// when it inserts. Create the table with the SQL of [Driver.Schema] in a
+// migration.
 package pgx
 
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,12 +31,10 @@ import (
 	"time"
 
 	jpgx "github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/jobs"
-	"github.com/dungnh3/kitchen/log"
 	"github.com/dungnh3/kitchen/pgx"
-	"github.com/dungnh3/kitchen/timex"
 )
 
 // Option configures a Driver.
@@ -45,36 +46,24 @@ type Option func(*Driver)
 // database.
 func WithTable(name string) Option { return func(d *Driver) { d.table = name } }
 
-// WithLogger sets the logger (nil means log.Default()).
-func WithLogger(l *log.Logger) Option { return func(d *Driver) { d.log = l } }
-
-// Driver is a PostgreSQL job store. It implements
-// [jobs.Driver] for [jpgx.Tx], [jobs.Waker] and [jobs.Listener].
+// Driver is a PostgreSQL job store. It implements [jobs.Driver] for
+// *gorm.DB.
 type Driver struct {
-	pool    *pgxpool.Pool
-	table   string
-	ident   string
-	channel string
-	log     *log.Logger
-	wake    chan struct{}
-
-	listenOnceFn func(ctx context.Context, onListen func()) error // replaced in tests
+	db    *gorm.DB
+	table string
+	ident string
 }
 
-var (
-	_ jobs.Driver[jpgx.Tx] = (*Driver)(nil)
-	_ jobs.Waker           = (*Driver)(nil)
-	_ jobs.Listener        = (*Driver)(nil)
-)
+var _ jobs.Driver[*gorm.DB] = (*Driver)(nil)
 
 var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,39}(\.[A-Za-z_][A-Za-z0-9_]{0,39})?$`)
 
-// New returns a Driver using pool, which the caller owns.
-func New(pool *pgxpool.Pool, opts ...Option) (*Driver, error) {
-	if pool == nil {
-		return nil, errors.New("jobs/pgx: nil pool")
+// New returns a Driver using db, which the caller owns.
+func New(db *gorm.DB, opts ...Option) (*Driver, error) {
+	if db == nil {
+		return nil, errors.New("jobs/pgx: nil db")
 	}
-	d := &Driver{pool: pool, table: "jobs", wake: make(chan struct{}, 1)}
+	d := &Driver{db: db, table: "jobs"}
 	for _, o := range opts {
 		o(d)
 	}
@@ -82,10 +71,27 @@ func New(pool *pgxpool.Pool, opts ...Option) (*Driver, error) {
 		return nil, fmt.Errorf("jobs/pgx: invalid table name %q", d.table)
 	}
 	d.ident = jpgx.Identifier(strings.Split(d.table, ".")).Sanitize()
-	d.channel = strings.ReplaceAll(d.table, ".", "_") + "_jobs"
-	d.log = log.OrDefault(d.log)
-	d.listenOnceFn = d.listenOnce
 	return d, nil
+}
+
+// conn is the connection pool or the transaction behind a *gorm.DB. The
+// driver writes its own SQL, so it bypasses gorm's statement builder (and its
+// read-replica routing: the queue always runs on the primary).
+func conn(ctx context.Context, db *gorm.DB) gorm.ConnPool {
+	return db.WithContext(ctx).Statement.ConnPool
+}
+
+// txConn is conn for a caller's transaction; it refuses a DB that is not in
+// one, where InsertTx would silently commit on its own.
+func txConn(ctx context.Context, tx *gorm.DB) (gorm.ConnPool, error) {
+	if tx == nil {
+		return nil, errors.New("jobs/pgx: nil tx")
+	}
+	c := conn(ctx, tx)
+	if _, ok := c.(gorm.TxCommitter); !ok {
+		return nil, errors.New("jobs/pgx: tx is not in a transaction")
+	}
+	return c, nil
 }
 
 // Schema returns the DDL of the job table and its indexes. It is idempotent.
@@ -120,13 +126,13 @@ CREATE INDEX IF NOT EXISTS %[4]s ON %[1]s (finalized_at) WHERE finalized_at IS N
 
 // CreateTable executes Schema.
 func (d *Driver) CreateTable(ctx context.Context) error {
-	_, err := d.pool.Exec(ctx, d.Schema())
+	_, err := conn(ctx, d.db).ExecContext(ctx, d.Schema())
 	return pgx.MapError(err)
 }
 
 // Insert implements [jobs.Store].
 func (d *Driver) Insert(ctx context.Context, in []jobs.NewJob) (out []jobs.InsertResult, err error) {
-	err = jpgx.BeginFunc(ctx, d.pool, func(tx jpgx.Tx) error {
+	err = d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		out, err = d.InsertTx(ctx, tx, in)
 		return err
 	})
@@ -146,11 +152,12 @@ SELECT id, true FROM %[1]s WHERE unique_key = $8 AND NOT EXISTS (SELECT 1 FROM i
 // between the conflict and the lookup.
 const insertTries = 3
 
-// InsertTx implements [jobs.Driver]. It also sends a NOTIFY, delivered when
-// tx commits.
-func (d *Driver) InsertTx(ctx context.Context, tx jpgx.Tx, in []jobs.NewJob) ([]jobs.InsertResult, error) {
-	if tx == nil {
-		return nil, errors.New("jobs/pgx: nil tx")
+// InsertTx implements [jobs.Driver]. tx must be in a transaction (the tx of
+// gorm's Transaction or Begin).
+func (d *Driver) InsertTx(ctx context.Context, tx *gorm.DB, in []jobs.NewJob) ([]jobs.InsertResult, error) {
+	c, err := txConn(ctx, tx)
+	if err != nil {
+		return nil, err
 	}
 	q := fmt.Sprintf(insertSQL, d.ident)
 	out := make([]jobs.InsertResult, len(in))
@@ -161,12 +168,12 @@ func (d *Driver) InsertTx(ctx context.Context, tx jpgx.Tx, in []jobs.NewJob) ([]
 		}
 		found := false
 		for try := 0; try < insertTries && !found; try++ {
-			err := tx.QueryRow(ctx, q, n.Kind, n.Queue, string(n.Args), string(n.Metadata), n.Priority, n.MaxAttempts,
+			err := c.QueryRowContext(ctx, q, n.Kind, n.Queue, string(n.Args), string(n.Metadata), n.Priority, n.MaxAttempts,
 				n.Delay.Microseconds(), key, n.KeepUnique).Scan(&out[i].ID, &out[i].Duplicate)
 			switch {
 			case err == nil:
 				found = true
-			case errors.Is(err, jpgx.ErrNoRows):
+			case errors.Is(err, sql.ErrNoRows):
 			default:
 				return nil, pgx.MapError(err)
 			}
@@ -175,18 +182,13 @@ func (d *Driver) InsertTx(ctx context.Context, tx jpgx.Tx, in []jobs.NewJob) ([]
 			return nil, fmt.Errorf("jobs/pgx: job %d: unique key %q conflicts with a row this transaction cannot see", i, n.UniqueKey)
 		}
 	}
-	if len(in) > 0 {
-		if _, err := tx.Exec(ctx, "SELECT pg_notify($1, '')", d.channel); err != nil {
-			return nil, pgx.MapError(err)
-		}
-	}
 	return out, nil
 }
 
 const cols = `id, kind, queue, args, metadata, state, priority, attempt, max_attempts, scheduled_at, created_at,
     finalized_at, claim, unique_key, errors`
 
-// scanner is a pgx Row or Rows.
+// scanner is a *sql.Row or *sql.Rows.
 type scanner interface{ Scan(dest ...any) error }
 
 // scan reads the columns of [cols], then extra.
@@ -244,11 +246,11 @@ SET state = 'running', attempt = j.attempt + 1, claim = j.claim + 1,
 FROM picked
 WHERE j.id = picked.id
 RETURNING %[2]s, (extract(epoch FROM (now() - j.scheduled_at)) * 1000000)::bigint`, d.ident, qualify("j", cols))
-	rows, err := d.pool.Query(ctx, q, queue, kinds, limit, lease.Microseconds())
+	rows, err := conn(ctx, d.db).QueryContext(ctx, q, queue, kinds, limit, lease.Microseconds())
 	if err != nil {
 		return nil, pgx.MapError(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []jobs.Claimed
 	for rows.Next() {
 		var (
@@ -291,20 +293,19 @@ func (d *Driver) Extend(ctx context.Context, refs []jobs.Ref, lease time.Duratio
 	q := fmt.Sprintf(`UPDATE %s SET locked_until = now() + $3::bigint * interval '1 microsecond'
 WHERE (id, claim) IN (SELECT * FROM unnest($1::bigint[], $2::bigint[])) AND state = 'running'
 RETURNING id, claim`, d.ident)
-	rows, err := d.pool.Query(ctx, q, ids, claims, lease.Microseconds())
+	rows, err := conn(ctx, d.db).QueryContext(ctx, q, ids, claims, lease.Microseconds())
 	if err != nil {
 		return nil, pgx.MapError(err)
 	}
+	defer func() { _ = rows.Close() }()
 	extended := map[jobs.Ref]bool{}
 	for rows.Next() {
 		var ref jobs.Ref
 		if err := rows.Scan(&ref.ID, &ref.Claim); err != nil {
-			rows.Close()
 			return nil, pgx.MapError(err)
 		}
 		extended[ref] = true
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, pgx.MapError(err)
 	}
@@ -347,11 +348,13 @@ func (d *Driver) Settle(ctx context.Context, ref jobs.Ref, s jobs.Settlement) er
         WHEN jsonb_array_length(errors) >= 10 THEN (errors - 0) || jsonb_build_array($6::text::jsonb)
         ELSE errors || jsonb_build_array($6::text::jsonb) END
 WHERE id = $1 AND claim = $2 AND state = 'running'`, d.ident)
-	tag, err := d.pool.Exec(ctx, q, ref.ID, ref.Claim, string(s.State), giveBack, s.Delay.Microseconds(), errJSON)
+	res, err := conn(ctx, d.db).ExecContext(ctx, q, ref.ID, ref.Claim, string(s.State), giveBack, s.Delay.Microseconds(), errJSON)
 	if err != nil {
 		return pgx.MapError(err)
 	}
-	if tag.RowsAffected() == 0 {
+	if n, err := res.RowsAffected(); err != nil {
+		return pgx.MapError(err)
+	} else if n == 0 {
 		return jobs.ErrClaimLost
 	}
 	return nil
@@ -366,11 +369,7 @@ func (d *Driver) Reap(ctx context.Context) (int, error) {
         'attempt', attempt, 'error', 'lease expired on the last attempt'))
 WHERE id IN (SELECT id FROM %[1]s WHERE state = 'running' AND locked_until < now() AND attempt >= max_attempts
              LIMIT 1000 FOR UPDATE SKIP LOCKED)`, d.ident)
-	tag, err := d.pool.Exec(ctx, q)
-	if err != nil {
-		return 0, pgx.MapError(err)
-	}
-	return int(tag.RowsAffected()), nil
+	return affected(conn(ctx, d.db).ExecContext(ctx, q))
 }
 
 // Cleanup implements [jobs.Store].
@@ -380,17 +379,13 @@ func (d *Driver) Cleanup(ctx context.Context, p jobs.CleanupParams) (int, error)
     WHERE (state = 'completed' AND finalized_at <= now() - $1::bigint * interval '1 microsecond')
        OR (state IN ('cancelled', 'discarded') AND finalized_at <= now() - $2::bigint * interval '1 microsecond')
     ORDER BY id LIMIT $3 FOR UPDATE SKIP LOCKED)`, d.ident)
-	tag, err := d.pool.Exec(ctx, q, p.Completed.Microseconds(), p.Discarded.Microseconds(), p.Limit)
-	if err != nil {
-		return 0, pgx.MapError(err)
-	}
-	return int(tag.RowsAffected()), nil
+	return affected(conn(ctx, d.db).ExecContext(ctx, q, p.Completed.Microseconds(), p.Discarded.Microseconds(), p.Limit))
 }
 
 // Get implements [jobs.Store].
 func (d *Driver) Get(ctx context.Context, id int64) (*jobs.Row, error) {
-	row, err := scan(d.pool.QueryRow(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE id = $1", cols, d.ident), id))
-	if errors.Is(err, jpgx.ErrNoRows) {
+	row, err := scan(conn(ctx, d.db).QueryRowContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE id = $1", cols, d.ident), id))
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, jobs.ErrNotFound
 	}
 	if err != nil {
@@ -399,52 +394,14 @@ func (d *Driver) Get(ctx context.Context, id int64) (*jobs.Row, error) {
 	return &row, nil
 }
 
-// Wake implements [jobs.Waker].
-func (d *Driver) Wake() <-chan struct{} { return d.wake }
-
-// Listen LISTENs for the NOTIFY of inserts until ctx is cancelled (it then
-// returns nil), reconnecting with backoff. The client runs it.
-func (d *Driver) Listen(ctx context.Context) error {
-	for attempt := 1; ; attempt++ {
-		err := d.listenOnceFn(ctx, func() { attempt = 0 })
-		if ctx.Err() != nil {
-			return nil
-		}
-		backoff := timex.Backoff(100*time.Millisecond, 30*time.Second, attempt)
-		d.log.WarnContext(ctx, "jobs/pgx: listen failed", log.Err(err), log.Duration("retry_in", backoff))
-		t := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return nil
-		case <-t.C:
-		}
-	}
-}
-
-func (d *Driver) listenOnce(ctx context.Context, onListen func()) error {
-	conn, err := d.pool.Acquire(ctx)
+// affected returns the rows changed by an Exec.
+func affected(res sql.Result, err error) (int, error) {
 	if err != nil {
-		return err
+		return 0, pgx.MapError(err)
 	}
-	// A connection that was LISTENing must not go back to the pool.
-	defer func() { _ = conn.Hijack().Close(context.WithoutCancel(ctx)) }()
-	if _, err := conn.Exec(ctx, "LISTEN "+jpgx.Identifier{d.channel}.Sanitize()); err != nil {
-		return err
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, pgx.MapError(err)
 	}
-	onListen()
-	d.signal() // catch up on anything inserted before LISTEN
-	for {
-		if _, err := conn.Conn().WaitForNotification(ctx); err != nil {
-			return err
-		}
-		d.signal()
-	}
-}
-
-func (d *Driver) signal() {
-	select {
-	case d.wake <- struct{}{}:
-	default:
-	}
+	return int(n), nil
 }

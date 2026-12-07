@@ -2,7 +2,6 @@ package mysql_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -14,12 +13,14 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"go.uber.org/goleak"
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/jobs"
 	"github.com/dungnh3/kitchen/jobs/internal/drivertest"
 	jobsmysql "github.com/dungnh3/kitchen/jobs/mysql"
 	"github.com/dungnh3/kitchen/log"
 	"github.com/dungnh3/kitchen/mysqlx"
+	mysqlgorm "github.com/dungnh3/kitchen/mysqlx/gorm"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
@@ -54,7 +55,7 @@ func startMySQL(t *testing.T) mysqlx.Config {
 
 var tableSeq atomic.Int64
 
-func newDriver(ctx context.Context, t *testing.T, db *sql.DB) *jobsmysql.Driver {
+func newDriver(ctx context.Context, t *testing.T, db *gorm.DB) *jobsmysql.Driver {
 	t.Helper()
 	table := fmt.Sprintf("jobs_test_%d_%d", time.Now().UnixNano(), tableSeq.Add(1))
 	d, err := jobsmysql.New(db, jobsmysql.WithTable(table))
@@ -74,11 +75,15 @@ func newJob() jobs.NewJob {
 func TestMySQL(t *testing.T) {
 	cfg := startMySQL(t)
 	ctx := context.Background()
-	db, err := mysqlx.Open(ctx, cfg, mysqlx.WithoutPoolStats())
+	sqlDB, err := mysqlx.Open(ctx, cfg, mysqlx.WithoutPoolStats())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = sqlDB.Close() }()
+	db, err := mysqlgorm.Open(sqlDB, mysqlgorm.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	t.Run("Conformance", func(t *testing.T) {
 		drivertest.Run(ctx, t, func(t *testing.T) jobs.Store { return newDriver(ctx, t, db) })
@@ -92,33 +97,42 @@ func TestMySQL(t *testing.T) {
 
 	t.Run("InsertTxFollowsTheTransaction", func(t *testing.T) {
 		d := newDriver(ctx, t, db)
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
+		tx := db.WithContext(ctx).Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
 		}
 		res, err := d.InsertTx(ctx, tx, []jobs.NewJob{newJob()})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.Rollback(); err != nil {
+		if err := tx.Rollback().Error; err != nil {
 			t.Fatal(err)
 		}
 		if _, err := d.Get(ctx, res[0].ID); !errors.Is(err, jobs.ErrNotFound) {
 			t.Fatalf("a rolled-back job exists: %v", err)
 		}
-		tx, err = db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
+		tx = db.WithContext(ctx).Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
 		}
 		res, err = d.InsertTx(ctx, tx, []jobs.NewJob{newJob()})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.Commit(); err != nil {
+		if err := tx.Commit().Error; err != nil {
 			t.Fatal(err)
 		}
 		if r, err := d.Get(ctx, res[0].ID); err != nil || r.State != jobs.StateAvailable {
 			t.Fatalf("committed job = %+v, %v", r, err)
+		}
+	})
+
+	t.Run("InsertTxRefusesNoTransaction", func(t *testing.T) {
+		d := newDriver(ctx, t, db)
+		for name, tx := range map[string]*gorm.DB{"nil": nil, "no transaction": db} {
+			if _, err := d.InsertTx(ctx, tx, []jobs.NewJob{newJob()}); err == nil {
+				t.Errorf("%s: InsertTx accepted it", name)
+			}
 		}
 	})
 
@@ -145,7 +159,7 @@ func TestMySQL(t *testing.T) {
 		})); err != nil {
 			t.Fatal(err)
 		}
-		c, err := jobs.NewClient[*sql.Tx](d, jobs.WithRegistry(reg), jobs.WithLogger(log.Discard()), jobs.WithPollInterval(50*time.Millisecond))
+		c, err := jobs.NewClient[*gorm.DB](d, jobs.WithRegistry(reg), jobs.WithLogger(log.Discard()), jobs.WithPollInterval(50*time.Millisecond))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,15 +172,12 @@ func TestMySQL(t *testing.T) {
 				t.Errorf("Run = %v", err)
 			}
 		}()
-		tx, err := db.BeginTx(ctx, nil)
+		var res jobs.InsertResult
+		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) (err error) {
+			res, err = c.InsertTx(ctx, tx, hello{Name: "world"}, nil)
+			return err
+		})
 		if err != nil {
-			t.Fatal(err)
-		}
-		res, err := c.InsertTx(ctx, tx, hello{Name: "world"}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -205,7 +216,7 @@ func TestNewErrors(t *testing.T) {
 		t.Fatal("nil db accepted")
 	}
 	for _, name := range []string{"", "1abc", "a-b", "a b", "a`b", "a.b.c", "a;drop table x"} {
-		if _, err := jobsmysql.New(&sql.DB{}, jobsmysql.WithTable(name)); err == nil {
+		if _, err := jobsmysql.New(&gorm.DB{}, jobsmysql.WithTable(name)); err == nil {
 			t.Errorf("table name %q accepted", name)
 		}
 	}
@@ -218,7 +229,7 @@ func TestZenMigrationMatchesSchema(t *testing.T) {
 	if err != nil {
 		t.Skipf("zen templates not found next to the module: %v", err)
 	}
-	d, err := jobsmysql.New(&sql.DB{}) // Schema needs no connection
+	d, err := jobsmysql.New(&gorm.DB{}) // Schema needs no connection
 	if err != nil {
 		t.Fatal(err)
 	}

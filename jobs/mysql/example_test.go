@@ -2,11 +2,13 @@ package mysql_test
 
 import (
 	"context"
-	"database/sql"
+
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/jobs"
 	jobsmysql "github.com/dungnh3/kitchen/jobs/mysql"
 	"github.com/dungnh3/kitchen/mysqlx"
+	mysqlgorm "github.com/dungnh3/kitchen/mysqlx/gorm"
 )
 
 type SendWelcome struct {
@@ -22,28 +24,28 @@ func Example() {
 		panic(err)
 	}
 	defer func() { _ = db.Close() }()
-
-	// The table comes from a migration: jobsmysql.New(db).Schema() is its SQL.
-	drv, err := jobsmysql.New(db, jobsmysql.WithTable("emails_jobs"))
+	gdb, err := mysqlgorm.Open(db, mysqlgorm.Options{})
 	if err != nil {
 		panic(err)
 	}
-	client, err := jobs.NewClient[*sql.Tx](drv)
+
+	// The table comes from a migration: jobsmysql.New(gdb).Schema() is its SQL.
+	drv, err := jobsmysql.New(gdb, jobsmysql.WithTable("emails_jobs"))
+	if err != nil {
+		panic(err)
+	}
+	client, err := jobs.NewClient[*gorm.DB](drv)
 	if err != nil {
 		panic(err)
 	}
 
 	// The job is committed with the business write, or not at all.
-	tx, err := db.BeginTx(ctx, nil)
+	err = gdb.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// tx.Create(&user)
+		_, err := client.InsertTx(ctx, tx, SendWelcome{UserID: "u-42"}, nil)
+		return err
+	})
 	if err != nil {
-		panic(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	// _, err = tx.ExecContext(ctx, "INSERT INTO users ...")
-	if _, err := client.InsertTx(ctx, tx, SendWelcome{UserID: "u-42"}, nil); err != nil {
-		panic(err)
-	}
-	if err := tx.Commit(); err != nil {
 		panic(err)
 	}
 }

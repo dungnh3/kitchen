@@ -132,8 +132,8 @@ type Store interface {
 }
 
 // Driver is a [Store] that can also insert inside the caller's transaction.
-// TTx is the transaction type of the database library: jackc/pgx's pgx.Tx
-// for PostgreSQL, *sql.Tx for MySQL.
+// TTx is the transaction type of the database library: *gorm.DB for the
+// jobs/pgx and jobs/mysql drivers.
 type Driver[TTx any] interface {
 	Store
 	// InsertTx is [Store.Insert] inside tx. It neither commits nor rolls
@@ -142,8 +142,9 @@ type Driver[TTx any] interface {
 }
 
 // Waker is optionally implemented by a Store that can signal new jobs (for
-// example PostgreSQL LISTEN/NOTIFY). The client selects on the channel in
-// addition to polling.
+// example from database notifications). The client selects on the channel in
+// addition to polling. The kitchen SQL drivers do not implement it: they
+// poll.
 type Waker interface {
 	Wake() <-chan struct{}
 }

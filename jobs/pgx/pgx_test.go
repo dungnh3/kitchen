@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
-	jpgx "github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/jobs"
 	"github.com/dungnh3/kitchen/jobs/internal/drivertest"
 	jobspgx "github.com/dungnh3/kitchen/jobs/pgx"
 	"github.com/dungnh3/kitchen/log"
 	"github.com/dungnh3/kitchen/pgx"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
 )
 
 // startPostgres returns the DSN of KITCHEN_TEST_PG_DSN, or of a disposable
@@ -50,10 +50,10 @@ func startPostgres(t *testing.T) string {
 
 var tableSeq atomic.Int64
 
-func newDriver(ctx context.Context, t *testing.T, pool *pgxpool.Pool) *jobspgx.Driver {
+func newDriver(ctx context.Context, t *testing.T, db *gorm.DB) *jobspgx.Driver {
 	t.Helper()
 	table := fmt.Sprintf("jobs_test_%d_%d", time.Now().UnixNano(), tableSeq.Add(1))
-	d, err := jobspgx.New(pool, jobspgx.WithTable(table), jobspgx.WithLogger(log.Discard()))
+	d, err := jobspgx.New(db, jobspgx.WithTable(table))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,29 +66,34 @@ func newDriver(ctx context.Context, t *testing.T, pool *pgxpool.Pool) *jobspgx.D
 func TestPostgres(t *testing.T) {
 	url := startPostgres(t)
 	ctx := context.Background()
-	pool, err := pgx.Open(ctx, pgx.Config{URL: url, MaxConns: 24})
+	pool, err := pgx.Open(ctx, pgx.Config{URL: url, MaxConns: 24}, pgx.WithLogger(log.Discard()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	db, err := pgxgorm.Open(pool, pgxgorm.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pgxgorm.Close(db) }()
 
 	t.Run("Conformance", func(t *testing.T) {
-		drivertest.Run(ctx, t, func(t *testing.T) jobs.Store { return newDriver(ctx, t, pool) })
+		drivertest.Run(ctx, t, func(t *testing.T) jobs.Store { return newDriver(ctx, t, db) })
 	})
 
 	t.Run("CreateTableIsIdempotent", func(t *testing.T) {
-		d := newDriver(ctx, t, pool)
+		d := newDriver(ctx, t, db)
 		if err := d.CreateTable(ctx); err != nil {
 			t.Fatal(err)
 		}
 	})
 
 	t.Run("InsertTxFollowsTheTransaction", func(t *testing.T) {
-		d := newDriver(ctx, t, pool)
+		d := newDriver(ctx, t, db)
 		in := []jobs.NewJob{{Kind: "a", Queue: "default", Args: []byte(`{}`), Metadata: []byte(`{}`), Priority: 1, MaxAttempts: 3}}
 		rollback := errors.New("rollback")
 		var rolledBack int64
-		err := jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
+		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			res, err := d.InsertTx(ctx, tx, in)
 			if err != nil {
 				return err
@@ -103,7 +108,7 @@ func TestPostgres(t *testing.T) {
 			t.Fatalf("a rolled-back job exists: %v", err)
 		}
 		var committed int64
-		err = jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
+		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			res, err := d.InsertTx(ctx, tx, in)
 			committed = res[0].ID
 			return err
@@ -116,8 +121,18 @@ func TestPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("InsertTxRefusesNoTransaction", func(t *testing.T) {
+		d := newDriver(ctx, t, db)
+		in := []jobs.NewJob{{Kind: "a", Queue: "default", Args: []byte(`{}`), Metadata: []byte(`{}`), Priority: 1, MaxAttempts: 3}}
+		for name, tx := range map[string]*gorm.DB{"nil": nil, "no transaction": db} {
+			if _, err := d.InsertTx(ctx, tx, in); err == nil {
+				t.Errorf("%s: InsertTx accepted it", name)
+			}
+		}
+	})
+
 	t.Run("TablesAreIndependent", func(t *testing.T) {
-		a, b := newDriver(ctx, t, pool), newDriver(ctx, t, pool)
+		a, b := newDriver(ctx, t, db), newDriver(ctx, t, db)
 		in := []jobs.NewJob{{Kind: "a", Queue: "default", Args: []byte(`{}`), Metadata: []byte(`{}`), Priority: 1, MaxAttempts: 3}}
 		if _, err := a.Insert(ctx, in); err != nil {
 			t.Fatal(err)
@@ -131,10 +146,10 @@ func TestPostgres(t *testing.T) {
 	})
 
 	t.Run("SchemaQualifiedTable", func(t *testing.T) {
-		if _, err := pool.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS jobs_schema"); err != nil {
+		if err := db.WithContext(ctx).Exec("CREATE SCHEMA IF NOT EXISTS jobs_schema").Error; err != nil {
 			t.Fatal(err)
 		}
-		d, err := jobspgx.New(pool, jobspgx.WithTable("jobs_schema.emails_jobs"))
+		d, err := jobspgx.New(db, jobspgx.WithTable("jobs_schema.emails_jobs"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,28 +162,8 @@ func TestPostgres(t *testing.T) {
 		}
 	})
 
-	t.Run("NotifyWakesTheListener", func(t *testing.T) {
-		d := newDriver(ctx, t, pool)
-		lctx, cancel := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() { done <- d.Listen(lctx) }()
-		defer func() {
-			cancel()
-			if err := <-done; err != nil {
-				t.Errorf("Listen = %v", err)
-			}
-		}()
-		waitWake(t, d) // the catch-up signal after LISTEN
-		in := []jobs.NewJob{{Kind: "a", Queue: "default", Args: []byte(`{}`), Metadata: []byte(`{}`), Priority: 1, MaxAttempts: 3}}
-		// Insert may run before LISTEN is in place; the catch-up signal then covers it.
-		if _, err := d.Insert(ctx, in); err != nil {
-			t.Fatal(err)
-		}
-		waitWake(t, d)
-	})
-
 	t.Run("ClientEndToEnd", func(t *testing.T) {
-		d := newDriver(ctx, t, pool)
+		d := newDriver(ctx, t, db)
 		reg := jobs.NewRegistry()
 		got := make(chan string, 1)
 		if err := jobs.Register(reg, jobs.WorkFunc[hello](func(_ context.Context, j *jobs.Job[hello]) error {
@@ -177,7 +172,7 @@ func TestPostgres(t *testing.T) {
 		})); err != nil {
 			t.Fatal(err)
 		}
-		c, err := jobs.NewClient[jpgx.Tx](d, jobs.WithRegistry(reg), jobs.WithLogger(log.Discard()), jobs.WithPollInterval(time.Hour))
+		c, err := jobs.NewClient[*gorm.DB](d, jobs.WithRegistry(reg), jobs.WithLogger(log.Discard()), jobs.WithPollInterval(50*time.Millisecond))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +186,7 @@ func TestPostgres(t *testing.T) {
 			}
 		}()
 		var id int64
-		err = jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
+		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			res, err := c.InsertTx(ctx, tx, hello{Name: "world"}, nil)
 			id = res.ID
 			return err
@@ -199,7 +194,6 @@ func TestPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The poll interval is an hour, so only NOTIFY can start the job in time.
 		select {
 		case name := <-got:
 			if name != "world" {
@@ -231,21 +225,12 @@ type hello struct {
 
 func (hello) Kind() string { return "hello" }
 
-func waitWake(t *testing.T, d *jobspgx.Driver) {
-	t.Helper()
-	select {
-	case <-d.Wake():
-	case <-time.After(10 * time.Second):
-		t.Fatal("no wake-up")
-	}
-}
-
 func TestNewErrors(t *testing.T) {
 	if _, err := jobspgx.New(nil); err == nil {
-		t.Fatal("nil pool accepted")
+		t.Fatal("nil db accepted")
 	}
 	for _, name := range []string{"", "1abc", "a-b", "a b", `a"b`, "a.b.c", "a;drop table x"} {
-		if _, err := jobspgx.New(&pgxpool.Pool{}, jobspgx.WithTable(name)); err == nil {
+		if _, err := jobspgx.New(&gorm.DB{}, jobspgx.WithTable(name)); err == nil {
 			t.Errorf("table name %q accepted", name)
 		}
 	}
@@ -258,7 +243,7 @@ func TestZenMigrationMatchesSchema(t *testing.T) {
 	if err != nil {
 		t.Skipf("zen templates not found next to the module: %v", err)
 	}
-	d, err := jobspgx.New(&pgxpool.Pool{}) // Schema needs no connection
+	d, err := jobspgx.New(&gorm.DB{}) // Schema needs no connection
 	if err != nil {
 		t.Fatal(err)
 	}

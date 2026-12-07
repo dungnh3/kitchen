@@ -3,11 +3,12 @@ package pgx_test
 import (
 	"context"
 
-	jpgx "github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
 	"github.com/dungnh3/kitchen/jobs"
 	jobspgx "github.com/dungnh3/kitchen/jobs/pgx"
 	"github.com/dungnh3/kitchen/pgx"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
 )
 
 type SendWelcome struct {
@@ -23,21 +24,26 @@ func Example() {
 		panic(err)
 	}
 	defer pool.Close()
-
-	// The table comes from a migration: jobspgx.New(pool).Schema() is its SQL.
-	// A second driver on another table is a second, independent queue set.
-	drv, err := jobspgx.New(pool, jobspgx.WithTable("emails_jobs"))
+	db, err := pgxgorm.Open(pool, pgxgorm.Options{})
 	if err != nil {
 		panic(err)
 	}
-	client, err := jobs.NewClient[jpgx.Tx](drv)
+	defer func() { _ = pgxgorm.Close(db) }()
+
+	// The table comes from a migration: jobspgx.New(db).Schema() is its SQL.
+	// A second driver on another table is a second, independent queue set.
+	drv, err := jobspgx.New(db, jobspgx.WithTable("emails_jobs"))
+	if err != nil {
+		panic(err)
+	}
+	client, err := jobs.NewClient[*gorm.DB](drv)
 	if err != nil {
 		panic(err)
 	}
 
 	// The job is committed with the business write, or not at all.
-	err = jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
-		// _, err := tx.Exec(ctx, "INSERT INTO users ...")
+	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// tx.Create(&user)
 		_, err := client.InsertTx(ctx, tx, SendWelcome{UserID: "u-42"}, nil)
 		return err
 	})

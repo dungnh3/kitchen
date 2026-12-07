@@ -21,7 +21,9 @@ started. Per-area decisions live in `docs/design/<area>.md`.
   2. `log/gormlog/vX.Y.Z` (requires core) and `auth/vX.Y.Z`;
   3. submodules that require them: `pgx/gorm` and `mysqlx/gorm` (core +
      `log/gormlog`), `mongox`, `migrate` (core), `objstore/gcs`,
-     `objstore/s3`, `sse`, and every other submodule requiring core.
+     `objstore/s3`, `sse`, and every other submodule requiring core;
+  4. submodules that require a gorm adapter: `jobs/pgx` and
+     `pubsub/outbox/pgx` (`pgx/gorm`), `jobs/mysql` (`mysqlx/gorm`).
 
 ## D2. Go version
 

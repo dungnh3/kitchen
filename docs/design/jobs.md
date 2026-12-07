@@ -114,7 +114,7 @@ err = client.Close(ctx) // waits for running jobs, bounded by the shutdown timeo
 `InsertTx` is type checked:
 
 ```go
-// inside the business transaction (jpgx.Tx for jobspgx, *sql.Tx for jobsmysql)
+// inside the business transaction (a *gorm.DB in a transaction, for both drivers)
 res, err := client.InsertTx(ctx, tx, SendWelcome{UserID: id}, &jobs.InsertOpts{
 	Queue:       "emails",
 	ScheduledAt: time.Now().Add(time.Minute),
@@ -131,7 +131,7 @@ An API process uses an insert-only client and never calls `Run`.
 | Option | Default |
 |---|---|
 | `WithQueues(...Queue)` | `default` with 10 workers |
-| `WithPollInterval(d)` | 1s (PostgreSQL also wakes on NOTIFY) |
+| `WithPollInterval(d)` | 1s |
 | `WithLease(d)` | 30s; renewed every lease/3 while a job runs |
 | `WithRetryBackoff(base, max)` | 1s, 1h |
 | `WithMaxAttempts(n)` | 20 |
@@ -210,9 +210,10 @@ keeps it until cleanup deletes the row (used by periodic jobs).
 
 ### Wake-ups
 
-PostgreSQL: `NOTIFY <table>` in the insert, `LISTEN` in the worker
-(like `outbox/pgx`), with polling as the fallback. MySQL: polling only.
-An insert through a running client also wakes its own fetchers.
+Both drivers poll (2026-12: they moved to gorm and dropped PostgreSQL
+`LISTEN`/`NOTIFY`, see [the migration](../migration/jobs.md)). An insert
+through a running client also wakes its own fetchers. The engine still
+accepts a driver that implements `Waker` and `Listener`.
 
 ## 5. Periodic jobs and cleanup (leaderless)
 

@@ -12,23 +12,29 @@ machinery or a hand-written queue table. To publish messages to a broker use
 
 ## Install
 
-The packages are in the core module:
+The engine is in the core module; each SQL driver is a submodule, because it
+pulls gorm:
 
 ```sh
-go get github.com/dungnh3/kitchen
+go get github.com/dungnh3/kitchen            # jobs, jobs/jobstest
+go get github.com/dungnh3/kitchen/jobs/pgx   # or jobs/mysql
 ```
 
 - `jobs`: the engine.
-- `jobs/pgx`: PostgreSQL driver (on a pool from `pgx.Open`).
-- `jobs/mysql`: MySQL 8.0.1+ driver (on a `*sql.DB` from `mysqlx.Open`).
+- `jobs/pgx`: PostgreSQL driver, on a `*gorm.DB` from `pgx/gorm` (`pgx.Open`, then `pgxgorm.Open`).
+- `jobs/mysql`: MySQL 8.0.1+ driver, on a `*gorm.DB` from `mysqlx/gorm`.
 - `jobs/jobstest`: in-memory driver for tests.
+
+Both drivers take the service's `*gorm.DB` and run their own SQL on the
+connection behind it: always the primary when the DB has read replicas, and
+the caller's transaction in `InsertTx`.
 
 ## Quick start
 
 Create the table in a migration. The driver gives you the SQL:
 
 ```go
-drv, _ := jobspgx.New(pool, jobspgx.WithTable("jobs"))
+drv, _ := jobspgx.New(db, jobspgx.WithTable("jobs")) // db is the *gorm.DB
 fmt.Println(drv.Schema()) // paste into a goose migration, or use zen
 ```
 
@@ -49,10 +55,11 @@ err := jobs.Register(reg, jobs.WorkFunc[SendWelcome](func(ctx context.Context, j
 client, err := jobs.NewClient(drv, jobs.WithRegistry(reg), jobs.WithLogger(logger))
 ```
 
-Enqueue inside the business transaction (PostgreSQL; MySQL takes a `*sql.Tx`):
+Enqueue inside the business transaction (the same code on PostgreSQL and
+MySQL). `InsertTx` refuses a `*gorm.DB` that is not in a transaction:
 
 ```go
-err = jpgx.BeginFunc(ctx, pool, func(tx jpgx.Tx) error {
+err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 	// ... business writes with tx ...
 	_, err := client.InsertTx(ctx, tx, SendWelcome{UserID: id}, nil)
 	return err
@@ -81,7 +88,7 @@ from 1s to 1h, a 1 minute timeout per attempt, a 30s lease, clean-up after
 | `WithJobTimeout(d)` | 1m (`<= 0`: none) | attempts run longer; a worker's `Timeout()` overrides it |
 | `WithLease(d)` | 30s | crashed jobs must come back sooner (or the database pauses longer) |
 | `WithShutdownTimeout(d)` | 30s | jobs take longer to finish at deploy |
-| `WithPollInterval(d)` | 1s | MySQL latency matters (PostgreSQL wakes on NOTIFY) |
+| `WithPollInterval(d)` | 1s | a job inserted by another process must start sooner (a client wakes its own workers on insert) |
 | `WithRetention(done, dead)` | 24h, 7d | you keep history longer or shorter |
 | `WithPeriodic(Every(d, newArgs))` | none | recurring work |
 | `WithLogger`, `WithTracerProvider`, `WithMeterProvider`, `WithPropagator` | `log.Default()`, OTel globals | tests or custom wiring |
@@ -134,8 +141,8 @@ retention and workers. Use it to keep a noisy job type from bloating the
 table of another, or to give each its own retention.
 
 ```go
-emails, _ := jobspgx.New(pool, jobspgx.WithTable("emails_jobs"))
-reports, _ := jobspgx.New(pool, jobspgx.WithTable("reports_jobs"))
+emails, _ := jobspgx.New(db, jobspgx.WithTable("emails_jobs"))
+reports, _ := jobspgx.New(db, jobspgx.WithTable("reports_jobs"))
 ```
 
 For plain isolation or concurrency limits, queues in one table are cheaper.

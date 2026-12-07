@@ -19,9 +19,27 @@ migration.
 | Trace context | the propagator's text map as a JSON object, in `metadata` |
 | Error record | `{"at": RFC 3339 UTC, "attempt": n, "error": "..."}`, the latest 10 in `errors` |
 | Periodic unique key | `periodic:<kind>:<slot start, Unix seconds>` |
-| PostgreSQL wake-up | `NOTIFY` on channel `<table>_jobs` (`.` in the table name becomes `_`) |
 | Log keys | `job_id`, `job_kind`, `queue`, `attempt`, `max_attempts` |
 | Metrics | `kitchen.jobs.inserted`, `.finished`, `.duration`, `.queue_lag`, attributes `kitchen.jobs.kind`, `.queue`, `.outcome` |
+
+## Drivers on gorm (2026-12)
+
+`jobs/pgx` and `jobs/mysql` moved to gorm and became submodules
+(`go get github.com/dungnh3/kitchen/jobs/pgx`, `.../jobs/mysql`). The table,
+states and every other contract above are unchanged.
+
+| Before | After |
+|---|---|
+| `jobspgx.New(pool *pgxpool.Pool, ...)` | `jobspgx.New(db *gorm.DB, ...)`, `db` from `pgxgorm.Open` |
+| `jobsmysql.New(db *sql.DB, ...)` | `jobsmysql.New(db *gorm.DB, ...)`, `db` from `mysqlgorm.Open` |
+| `jobs.NewClient[jpgx.Tx]`, `jobs.NewClient[*sql.Tx]` | `jobs.NewClient[*gorm.DB]` |
+| `InsertTx(ctx, tx jpgx.Tx / *sql.Tx, ...)` | `InsertTx(ctx, tx *gorm.DB, ...)`; a DB not in a transaction is refused |
+| `jobspgx.WithLogger` | removed (the driver no longer logs) |
+| PostgreSQL `LISTEN`/`NOTIFY` wake-up (`Driver.Listen`, `Driver.Wake`) | removed: workers poll (`WithPollInterval`, default 1s); a client still wakes its own workers when it inserts |
+
+A job inserted by another process can now wait up to one poll interval
+before it starts. Lower `WithPollInterval` if that matters; each idle queue
+then queries the table more often.
 
 ## From `lease.Elector` jobs
 
