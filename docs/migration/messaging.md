@@ -336,6 +336,14 @@ Settlement, ordering and wire changes (contracts with services):
     per key (FNV-1a 64 of `kitchen/pubsub/outbox\0<table>\0<key>`), so
     same-key writers wait for each other until commit. One `Enqueue` per
     transaction, or keys in a consistent order, avoids deadlocks.
+  - `outbox/pgx` builds its statements with gorm's query builder (2026-12),
+    so `log/gormlog` logs them and they run on the primary. Two statements
+    still run through gorm's `Raw`/`Exec`: the claim (a recursive CTE, with
+    named arguments) and the advisory locks. `Enqueue` takes one
+    `pg_advisory_xact_lock` per key, in ascending lock-ID order, instead of
+    one statement for all keys (same locks, same order, one round trip per
+    key). `Sent`, `Failed`, `Release` and `Dead` settle at most 5000 refs per
+    statement; the claim-lost semantics are unchanged.
   - Transient publish failures (UNAVAILABLE, DEADLINE_EXCEEDED, context
     errors, paused keys) back off without counting toward `WithMaxAttempts`.
     Publish is bounded to the lease minus a settle margin and every settle

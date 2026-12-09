@@ -2,6 +2,7 @@ package pgx
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"regexp"
@@ -9,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
@@ -56,17 +56,17 @@ func TestClaimPlanUsesKeyIndex(t *testing.T) {
 		}
 	}
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	// EXPLAIN ANALYZE runs the claim's UPDATE: roll it back.
+	tx := db.WithContext(ctx).Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback().Error }()
 	start := time.Now()
-	rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) "+s.claimQuery(), 100, int64(60000), "", 100*ageWindowFactor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	var lines []string
+	err = tx.Raw("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) "+s.claimQuery(),
+		sql.Named("limit", 100), sql.Named("lease", int64(60000)),
+		sql.Named("cursor", ""), sql.Named("window", 100*ageWindowFactor)).Scan(&lines).Error
 	if err != nil {
 		t.Fatal(err)
 	}

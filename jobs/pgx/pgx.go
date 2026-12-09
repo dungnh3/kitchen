@@ -10,18 +10,21 @@
 //	    return err
 //	})
 //
-// The driver runs its own SQL on the connection behind the *gorm.DB (the
-// primary when the DB has read replicas, the transaction for InsertTx). Jobs
-// are claimed with FOR UPDATE SKIP LOCKED; idle workers poll
-// ([jobs.WithPollInterval], default 1s) and a client wakes its own fetchers
-// when it inserts. Create the table with the SQL of [Driver.Schema] in a
-// migration.
+// Every statement is built with gorm's query builder, so it goes through
+// gorm's callbacks, logger and transactions. Only the database's own clock
+// and JSON functions (now(), jsonb_build_array, ...) appear as gorm.Expr
+// fragments, because the queue compares times with the database's now(). The
+// driver always uses the primary when the DB has read replicas, and the
+// transaction for InsertTx. Jobs are claimed with FOR UPDATE SKIP LOCKED; idle
+// workers poll ([jobs.WithPollInterval], default 1s) and a client wakes its
+// own fetchers when it inserts. Create the table with the SQL of
+// [Driver.Schema] in a migration; that DDL is the one piece of SQL text the
+// package keeps.
 package pgx
 
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +35,11 @@ import (
 
 	jpgx "github.com/jackc/pgx/v5"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/dungnh3/kitchen/jobs"
 	"github.com/dungnh3/kitchen/pgx"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
 )
 
 // Option configures a Driver.
@@ -74,25 +79,45 @@ func New(db *gorm.DB, opts ...Option) (*Driver, error) {
 	return d, nil
 }
 
-// conn is the connection pool or the transaction behind a *gorm.DB. The
-// driver writes its own SQL, so it bypasses gorm's statement builder (and its
-// read-replica routing: the queue always runs on the primary).
-func conn(ctx context.Context, db *gorm.DB) gorm.ConnPool {
-	return db.WithContext(ctx).Statement.ConnPool
+// primary returns the DB for ctx, routed to the primary: the queue must never
+// read from a replica.
+func (d *Driver) primary(ctx context.Context) *gorm.DB {
+	return pgxgorm.Primary(d.db).WithContext(ctx)
 }
 
-// txConn is conn for a caller's transaction; it refuses a DB that is not in
-// one, where InsertTx would silently commit on its own.
-func txConn(ctx context.Context, tx *gorm.DB) (gorm.ConnPool, error) {
-	if tx == nil {
-		return nil, errors.New("jobs/pgx: nil tx")
-	}
-	c := conn(ctx, tx)
-	if _, ok := c.(gorm.TxCommitter); !ok {
-		return nil, errors.New("jobs/pgx: tx is not in a transaction")
-	}
-	return c, nil
+// tbl starts a query on the job table of db (a DB, or the tx of a
+// transaction), clear of any condition db may carry.
+func (d *Driver) tbl(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).Table(d.table)
 }
+
+// checkTx refuses a nil DB and one that is not in a transaction, where
+// InsertTx would silently commit on its own.
+func checkTx(ctx context.Context, tx *gorm.DB) error {
+	if tx == nil {
+		return errors.New("jobs/pgx: nil tx")
+	}
+	if _, ok := tx.WithContext(ctx).Statement.ConnPool.(gorm.TxCommitter); !ok {
+		return errors.New("jobs/pgx: tx is not in a transaction")
+	}
+	return nil
+}
+
+// Database clock fragments. The queue compares times with the database's
+// now(), so a skewed application clock cannot shift schedules or leases.
+var now = gorm.Expr("now()")
+
+// after is the database time d from now.
+func after(d time.Duration) clause.Expr {
+	return gorm.Expr("now() + ?::bigint * interval '1 microsecond'", d.Microseconds())
+}
+
+// before is the database time d ago.
+func before(d time.Duration) clause.Expr {
+	return gorm.Expr("now() - ?::bigint * interval '1 microsecond'", d.Microseconds())
+}
+
+var skipLocked = clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}
 
 // Schema returns the DDL of the job table and its indexes. It is idempotent.
 // Run it from a migration.
@@ -126,27 +151,42 @@ CREATE INDEX IF NOT EXISTS %[4]s ON %[1]s (finalized_at) WHERE finalized_at IS N
 
 // CreateTable executes Schema.
 func (d *Driver) CreateTable(ctx context.Context) error {
-	_, err := conn(ctx, d.db).ExecContext(ctx, d.Schema())
-	return pgx.MapError(err)
+	return pgx.MapError(d.primary(ctx).Exec(d.Schema()).Error)
 }
 
 // Insert implements [jobs.Store].
 func (d *Driver) Insert(ctx context.Context, in []jobs.NewJob) (out []jobs.InsertResult, err error) {
-	err = d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = d.primary(ctx).Transaction(func(tx *gorm.DB) error {
 		out, err = d.InsertTx(ctx, tx, in)
 		return err
 	})
 	return out, pgx.MapError(err)
 }
 
-const insertSQL = `WITH ins AS (
-    INSERT INTO %[1]s (kind, queue, args, metadata, priority, max_attempts, scheduled_at, unique_key, unique_keep)
-    VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6, now() + $7::bigint * interval '1 microsecond', $8, $9)
-    ON CONFLICT (unique_key) DO NOTHING
-    RETURNING id)
-SELECT id, false FROM ins
-UNION ALL
-SELECT id, true FROM %[1]s WHERE unique_key = $8 AND NOT EXISTS (SELECT 1 FROM ins)`
+// dbExpr is a column value computed by the database.
+type dbExpr struct{ clause.Expr }
+
+// GormValue implements [gorm.Valuer].
+func (e dbExpr) GormValue(context.Context, *gorm.DB) clause.Expr { return e.Expr }
+
+// GormDataType names the column type for gorm's schema parser.
+func (dbExpr) GormDataType() string { return "timestamptz" }
+
+// newRow is the columns Insert writes; the others keep their defaults.
+type newRow struct {
+	ID          int64 `gorm:"column:id;primaryKey"`
+	Kind        string
+	Queue       string
+	Args        string
+	Metadata    string
+	Priority    int
+	MaxAttempts int
+	ScheduledAt dbExpr `gorm:"column:scheduled_at"`
+	UniqueKey   *string
+	UniqueKeep  bool
+}
+
+var newRowCols = []string{"kind", "queue", "args", "metadata", "priority", "max_attempts", "scheduled_at", "unique_key", "unique_keep"}
 
 // insertTries bounds the repeats of an insert whose duplicate was deleted
 // between the conflict and the lookup.
@@ -155,11 +195,10 @@ const insertTries = 3
 // InsertTx implements [jobs.Driver]. tx must be in a transaction (the tx of
 // gorm's Transaction or Begin).
 func (d *Driver) InsertTx(ctx context.Context, tx *gorm.DB, in []jobs.NewJob) ([]jobs.InsertResult, error) {
-	c, err := txConn(ctx, tx)
-	if err != nil {
+	if err := checkTx(ctx, tx); err != nil {
 		return nil, err
 	}
-	q := fmt.Sprintf(insertSQL, d.ident)
+	tx = tx.WithContext(ctx)
 	out := make([]jobs.InsertResult, len(in))
 	for i, n := range in {
 		var key *string
@@ -168,14 +207,32 @@ func (d *Driver) InsertTx(ctx context.Context, tx *gorm.DB, in []jobs.NewJob) ([
 		}
 		found := false
 		for try := 0; try < insertTries && !found; try++ {
-			err := c.QueryRowContext(ctx, q, n.Kind, n.Queue, string(n.Args), string(n.Metadata), n.Priority, n.MaxAttempts,
-				n.Delay.Microseconds(), key, n.KeepUnique).Scan(&out[i].ID, &out[i].Duplicate)
-			switch {
-			case err == nil:
-				found = true
-			case errors.Is(err, sql.ErrNoRows):
-			default:
+			row := newRow{
+				Kind: n.Kind, Queue: n.Queue, Args: string(n.Args), Metadata: string(n.Metadata),
+				Priority: n.Priority, MaxAttempts: n.MaxAttempts, ScheduledAt: dbExpr{after(n.Delay)},
+				UniqueKey: key, UniqueKeep: n.KeepUnique,
+			}
+			res := d.tbl(tx).Select(newRowCols).Clauses(
+				clause.OnConflict{Columns: []clause.Column{{Name: "unique_key"}}, DoNothing: true},
+				clause.Returning{Columns: []clause.Column{{Name: "id"}}},
+			).Create(&row)
+			if res.Error != nil {
+				return nil, pgx.MapError(res.Error)
+			}
+			if res.RowsAffected > 0 {
+				out[i].ID, found = row.ID, true
+				continue
+			}
+			if key == nil {
+				return nil, errors.New("jobs/pgx: insert changed no row")
+			}
+			// The unique key is taken: report its job.
+			var ids []int64
+			if err := d.tbl(tx).Where("unique_key = ?", *key).Limit(1).Pluck("id", &ids).Error; err != nil {
 				return nil, pgx.MapError(err)
+			}
+			if len(ids) == 1 {
+				out[i].ID, out[i].Duplicate, found = ids[0], true, true
 			}
 		}
 		if !found {
@@ -185,42 +242,61 @@ func (d *Driver) InsertTx(ctx context.Context, tx *gorm.DB, in []jobs.NewJob) ([
 	return out, nil
 }
 
-const cols = `id, kind, queue, args, metadata, state, priority, attempt, max_attempts, scheduled_at, created_at,
-    finalized_at, claim, unique_key, errors`
+// record is a row of the job table.
+type record struct {
+	ID          int64 `gorm:"column:id;primaryKey"`
+	Kind        string
+	Queue       string
+	Args        string
+	Metadata    string
+	State       string
+	Priority    int
+	Attempt     int
+	MaxAttempts int
+	ScheduledAt time.Time `gorm:"autoCreateTime:false"`
+	CreatedAt   time.Time `gorm:"autoCreateTime:false"`
+	FinalizedAt *time.Time
+	Claim       int64
+	UniqueKey   *string
+	Errors      string
+	// Lag is how long the job waited past its schedule; only Claim selects it.
+	Lag int64 `gorm:"->"`
+}
 
-// scanner is a *sql.Row or *sql.Rows.
-type scanner interface{ Scan(dest ...any) error }
+var cols = []string{
+	"id", "kind", "queue", "args", "metadata", "state", "priority", "attempt", "max_attempts",
+	"scheduled_at", "created_at", "finalized_at", "claim", "unique_key", "errors",
+}
 
-// scan reads the columns of [cols], then extra.
-func scan(r scanner, extra ...any) (jobs.Row, error) {
-	var (
-		row       jobs.Row
-		args, md  []byte
-		errs      []byte
-		state     string
-		finalized *time.Time
-		key       *string
-	)
-	dest := append([]any{
-		&row.ID, &row.Kind, &row.Queue, &args, &md, &state, &row.Priority, &row.Attempt, &row.MaxAttempts,
-		&row.ScheduledAt, &row.CreatedAt, &finalized, &row.Claim, &key, &errs,
-	}, extra...)
-	if err := r.Scan(dest...); err != nil {
-		return jobs.Row{}, err
+func columns(names []string, extra ...clause.Column) []clause.Column {
+	out := make([]clause.Column, 0, len(names)+len(extra))
+	for _, n := range names {
+		out = append(out, clause.Column{Name: n})
 	}
-	row.RawArgs, row.Metadata = args, md
+	return append(out, extra...)
+}
+
+// lagColumn is the microseconds a claimed job waited past scheduled_at.
+var lagColumn = clause.Column{Name: "(extract(epoch FROM (now() - scheduled_at)) * 1000000)::bigint AS lag", Raw: true}
+
+func (r record) row() (jobs.Row, error) {
+	row := jobs.Row{
+		ID: r.ID, Kind: r.Kind, Queue: r.Queue, RawArgs: []byte(r.Args), Metadata: []byte(r.Metadata),
+		Priority: r.Priority, Attempt: r.Attempt, MaxAttempts: r.MaxAttempts,
+		ScheduledAt: r.ScheduledAt, CreatedAt: r.CreatedAt, Claim: r.Claim,
+	}
 	var err error
-	if row.State, err = jobs.ParseState(state); err != nil {
+	if row.State, err = jobs.ParseState(r.State); err != nil {
 		return jobs.Row{}, err
 	}
-	if finalized != nil {
-		row.FinalizedAt = *finalized
+	if r.FinalizedAt != nil {
+		row.FinalizedAt = *r.FinalizedAt
 	}
-	if key != nil {
-		row.UniqueKey = *key
+	if r.UniqueKey != nil {
+		row.UniqueKey = *r.UniqueKey
 	}
-	if len(errs) > 0 {
-		if err := json.Unmarshal(errs, &row.Errors); err != nil {
+	if r.Errors != "" {
+		if err := json.Unmarshal([]byte(r.Errors), &row.Errors); err != nil {
 			return jobs.Row{}, fmt.Errorf("decode errors column: %w", err)
 		}
 	}
@@ -232,39 +308,38 @@ func (d *Driver) Claim(ctx context.Context, queue string, kinds []string, limit 
 	if limit < 1 || len(kinds) == 0 {
 		return nil, nil
 	}
-	q := fmt.Sprintf(`WITH picked AS (
-    SELECT id FROM %[1]s
-    WHERE queue = $1 AND kind = ANY($2)
-      AND ((state = 'available' AND scheduled_at <= now())
-        OR (state = 'running' AND locked_until < now() AND attempt < max_attempts))
-    ORDER BY priority, scheduled_at, id
-    LIMIT $3
-    FOR UPDATE SKIP LOCKED)
-UPDATE %[1]s AS j
-SET state = 'running', attempt = j.attempt + 1, claim = j.claim + 1,
-    locked_until = now() + $4::bigint * interval '1 microsecond'
-FROM picked
-WHERE j.id = picked.id
-RETURNING %[2]s, (extract(epoch FROM (now() - j.scheduled_at)) * 1000000)::bigint`, d.ident, qualify("j", cols))
-	rows, err := conn(ctx, d.db).QueryContext(ctx, q, queue, kinds, limit, lease.Microseconds())
+	var recs []record
+	err := d.primary(ctx).Transaction(func(tx *gorm.DB) error {
+		recs = nil
+		var ids []int64
+		err := d.tbl(tx).
+			Where("queue = ? AND kind IN ?", queue, kinds).
+			Where("(state = 'available' AND scheduled_at <= ?) OR (state = 'running' AND locked_until < ? AND attempt < max_attempts)", now, now).
+			Order("priority, scheduled_at, id").Limit(limit).
+			Clauses(skipLocked).Pluck("id", &ids).Error
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		return d.tbl(tx).Model(&recs).
+			Clauses(clause.Returning{Columns: columns(cols, lagColumn)}).
+			Where("id IN ?", ids).
+			Updates(map[string]any{
+				"state":        "running",
+				"attempt":      gorm.Expr("attempt + 1"),
+				"claim":        gorm.Expr("claim + 1"),
+				"locked_until": after(lease),
+			}).Error
+	})
 	if err != nil {
 		return nil, pgx.MapError(err)
 	}
-	defer func() { _ = rows.Close() }()
-	var out []jobs.Claimed
-	for rows.Next() {
-		var (
-			row jobs.Row
-			lag int64
-		)
-		row, err = scan(rows, &lag)
+	out := make([]jobs.Claimed, 0, len(recs))
+	for _, r := range recs {
+		row, err := r.row()
 		if err != nil {
 			return nil, pgx.MapError(err)
 		}
-		out = append(out, jobs.Claimed{Row: row, Lag: max(time.Duration(lag)*time.Microsecond, 0)})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, pgx.MapError(err)
+		out = append(out, jobs.Claimed{Row: row, Lag: max(time.Duration(r.Lag)*time.Microsecond, 0)})
 	}
 	slices.SortFunc(out, func(a, b jobs.Claimed) int {
 		return cmp.Or(cmp.Compare(a.Priority, b.Priority), a.ScheduledAt.Compare(b.ScheduledAt), cmp.Compare(a.ID, b.ID))
@@ -272,42 +347,26 @@ RETURNING %[2]s, (extract(epoch FROM (now() - j.scheduled_at)) * 1000000)::bigin
 	return out, nil
 }
 
-// qualify prefixes every column of the comma-separated list with alias.
-func qualify(alias, list string) string {
-	parts := strings.Split(list, ",")
-	for i, p := range parts {
-		parts[i] = alias + "." + strings.TrimSpace(p)
-	}
-	return strings.Join(parts, ", ")
-}
-
 // Extend implements [jobs.Store].
 func (d *Driver) Extend(ctx context.Context, refs []jobs.Ref, lease time.Duration) ([]jobs.Ref, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	ids, claims := make([]int64, len(refs)), make([]int64, len(refs))
+	pairs := make([][]any, len(refs))
 	for i, r := range refs {
-		ids[i], claims[i] = r.ID, r.Claim
+		pairs[i] = []any{r.ID, r.Claim}
 	}
-	q := fmt.Sprintf(`UPDATE %s SET locked_until = now() + $3::bigint * interval '1 microsecond'
-WHERE (id, claim) IN (SELECT * FROM unnest($1::bigint[], $2::bigint[])) AND state = 'running'
-RETURNING id, claim`, d.ident)
-	rows, err := conn(ctx, d.db).QueryContext(ctx, q, ids, claims, lease.Microseconds())
+	var recs []record
+	err := d.tbl(d.primary(ctx)).Model(&recs).
+		Clauses(clause.Returning{Columns: columns([]string{"id", "claim"})}).
+		Where("(id, claim) IN ?", pairs).Where("state = ?", "running").
+		Update("locked_until", after(lease)).Error
 	if err != nil {
 		return nil, pgx.MapError(err)
 	}
-	defer func() { _ = rows.Close() }()
 	extended := map[jobs.Ref]bool{}
-	for rows.Next() {
-		var ref jobs.Ref
-		if err := rows.Scan(&ref.ID, &ref.Claim); err != nil {
-			return nil, pgx.MapError(err)
-		}
-		extended[ref] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, pgx.MapError(err)
+	for _, r := range recs {
+		extended[jobs.Ref{ID: r.ID, Claim: r.Claim}] = true
 	}
 	var lost []jobs.Ref
 	for _, r := range refs {
@@ -323,38 +382,37 @@ func (d *Driver) Settle(ctx context.Context, ref jobs.Ref, s jobs.Settlement) er
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	var errJSON *string
+	giveBack := 0
+	if s.GiveBackAttempt {
+		giveBack = 1
+	}
+	set := map[string]any{
+		"state":        string(s.State),
+		"attempt":      gorm.Expr("attempt - ?::int", giveBack),
+		"locked_until": nil,
+	}
+	if s.State == jobs.StateAvailable {
+		set["scheduled_at"] = after(s.Delay)
+		set["finalized_at"] = nil
+	} else {
+		set["finalized_at"] = now
+		set["unique_key"] = gorm.Expr("CASE WHEN unique_keep THEN unique_key ELSE NULL END")
+	}
 	if s.Error != nil {
 		b, err := json.Marshal(s.Error)
 		if err != nil {
 			return err
 		}
-		str := string(b)
-		errJSON = &str
+		// Keep the latest 10 errors.
+		set["errors"] = gorm.Expr("CASE WHEN jsonb_array_length(errors) >= 10 THEN (errors - 0) || jsonb_build_array(?::jsonb) "+
+			"ELSE errors || jsonb_build_array(?::jsonb) END", string(b), string(b))
 	}
-	giveBack := 0
-	if s.GiveBackAttempt {
-		giveBack = 1
+	res := d.tbl(d.primary(ctx)).
+		Where("id = ? AND claim = ? AND state = ?", ref.ID, ref.Claim, "running").Updates(set)
+	if res.Error != nil {
+		return pgx.MapError(res.Error)
 	}
-	q := fmt.Sprintf(`UPDATE %s SET
-    state = $3::text,
-    attempt = attempt - $4::int,
-    scheduled_at = CASE WHEN $3::text = 'available' THEN now() + $5::bigint * interval '1 microsecond' ELSE scheduled_at END,
-    locked_until = NULL,
-    finalized_at = CASE WHEN $3::text = 'available' THEN NULL ELSE now() END,
-    unique_key = CASE WHEN $3::text = 'available' OR unique_keep THEN unique_key ELSE NULL END,
-    errors = CASE
-        WHEN $6::text IS NULL THEN errors
-        WHEN jsonb_array_length(errors) >= 10 THEN (errors - 0) || jsonb_build_array($6::text::jsonb)
-        ELSE errors || jsonb_build_array($6::text::jsonb) END
-WHERE id = $1 AND claim = $2 AND state = 'running'`, d.ident)
-	res, err := conn(ctx, d.db).ExecContext(ctx, q, ref.ID, ref.Claim, string(s.State), giveBack, s.Delay.Microseconds(), errJSON)
-	if err != nil {
-		return pgx.MapError(err)
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return pgx.MapError(err)
-	} else if n == 0 {
+	if res.RowsAffected == 0 {
 		return jobs.ErrClaimLost
 	}
 	return nil
@@ -362,46 +420,46 @@ WHERE id = $1 AND claim = $2 AND state = 'running'`, d.ident)
 
 // Reap implements [jobs.Store].
 func (d *Driver) Reap(ctx context.Context) (int, error) {
-	q := fmt.Sprintf(`UPDATE %[1]s SET state = 'discarded', finalized_at = now(), locked_until = NULL,
-    unique_key = CASE WHEN unique_keep THEN unique_key ELSE NULL END,
-    errors = errors || jsonb_build_array(jsonb_build_object(
-        'at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-        'attempt', attempt, 'error', 'lease expired on the last attempt'))
-WHERE id IN (SELECT id FROM %[1]s WHERE state = 'running' AND locked_until < now() AND attempt >= max_attempts
-             LIMIT 1000 FOR UPDATE SKIP LOCKED)`, d.ident)
-	return affected(conn(ctx, d.db).ExecContext(ctx, q))
+	db := d.primary(ctx)
+	due := d.tbl(db).Select("id").
+		Where("state = ? AND locked_until < ? AND attempt >= max_attempts", "running", now).
+		Limit(1000).Clauses(skipLocked)
+	res := d.tbl(db).Where("id IN (?)", due).Updates(map[string]any{
+		"state":        "discarded",
+		"finalized_at": now,
+		"locked_until": nil,
+		"unique_key":   gorm.Expr("CASE WHEN unique_keep THEN unique_key ELSE NULL END"),
+		"errors": gorm.Expr("errors || jsonb_build_array(jsonb_build_object(" +
+			"'at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), " +
+			"'attempt', attempt, 'error', 'lease expired on the last attempt'))"),
+	})
+	return int(res.RowsAffected), pgx.MapError(res.Error)
 }
 
 // Cleanup implements [jobs.Store].
 func (d *Driver) Cleanup(ctx context.Context, p jobs.CleanupParams) (int, error) {
-	q := fmt.Sprintf(`DELETE FROM %[1]s WHERE id IN (
-    SELECT id FROM %[1]s
-    WHERE (state = 'completed' AND finalized_at <= now() - $1::bigint * interval '1 microsecond')
-       OR (state IN ('cancelled', 'discarded') AND finalized_at <= now() - $2::bigint * interval '1 microsecond')
-    ORDER BY id LIMIT $3 FOR UPDATE SKIP LOCKED)`, d.ident)
-	return affected(conn(ctx, d.db).ExecContext(ctx, q, p.Completed.Microseconds(), p.Discarded.Microseconds(), p.Limit))
+	db := d.primary(ctx)
+	old := d.tbl(db).Select("id").
+		Where("(state = ? AND finalized_at <= ?) OR (state IN ? AND finalized_at <= ?)",
+			"completed", before(p.Completed), []string{"cancelled", "discarded"}, before(p.Discarded)).
+		Order("id").Limit(p.Limit).Clauses(skipLocked)
+	res := d.tbl(db).Where("id IN (?)", old).Delete(&record{})
+	return int(res.RowsAffected), pgx.MapError(res.Error)
 }
 
 // Get implements [jobs.Store].
 func (d *Driver) Get(ctx context.Context, id int64) (*jobs.Row, error) {
-	row, err := scan(conn(ctx, d.db).QueryRowContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE id = $1", cols, d.ident), id))
-	if errors.Is(err, sql.ErrNoRows) {
+	var rec record
+	err := d.tbl(d.primary(ctx)).Select(cols).Where("id = ?", id).Take(&rec).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, jobs.ErrNotFound
 	}
 	if err != nil {
 		return nil, pgx.MapError(err)
 	}
+	row, err := rec.row()
+	if err != nil {
+		return nil, pgx.MapError(err)
+	}
 	return &row, nil
-}
-
-// affected returns the rows changed by an Exec.
-func affected(res sql.Result, err error) (int, error) {
-	if err != nil {
-		return 0, pgx.MapError(err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, pgx.MapError(err)
-	}
-	return int(n), nil
 }

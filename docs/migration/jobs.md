@@ -37,6 +37,22 @@ states and every other contract above are unchanged.
 | `jobspgx.WithLogger` | removed (the driver no longer logs) |
 | PostgreSQL `LISTEN`/`NOTIFY` wake-up (`Driver.Listen`, `Driver.Wake`) | removed: workers poll (`WithPollInterval`, default 1s); a client still wakes its own workers when it inserts |
 
+Every statement of both drivers is now built with gorm's query builder
+instead of SQL strings run on the connection (2026-12). The table, states and
+fencing are unchanged, and `Schema()` is still the one SQL text. What changes:
+
+- The drivers' queries go through gorm's callbacks, so `log/gormlog` logs
+  their errors and slow queries, and they always run on the primary (the
+  drivers route through `Primary`).
+- Database-clock and JSON fragments (`now()`, `UTC_TIMESTAMP(6)`,
+  `jsonb_build_array`, `JSON_ARRAY_APPEND`, ...) remain as `gorm.Expr`.
+- `jobs/pgx` `Claim` is two statements in one transaction (lock with `FOR
+  UPDATE SKIP LOCKED`, then `UPDATE ... RETURNING`) instead of one CTE; it
+  claims the same rows, with one more round trip.
+- `jobs/mysql` `Insert` finds the existing job of a unique key with a
+  lookup instead of `LAST_INSERT_ID(id)`; it retries up to three times, like
+  `jobs/pgx`.
+
 A job inserted by another process can now wait up to one poll interval
 before it starts. Lower `WithPollInterval` if that matters; each idle queue
 then queries the table more often.

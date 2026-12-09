@@ -11,8 +11,12 @@
 //	})
 //
 // and run an [outbox.Relay], which polls the table (see
-// [outbox.WithPollInterval]). The store runs its own SQL on the *gorm.DB's
-// connection, so with read replicas it still uses the primary.
+// [outbox.WithPollInterval]). Every statement goes through gorm (callbacks,
+// logger, transactions) and, with read replicas, runs on the primary. The
+// store uses gorm's query builder for all of its statements but two, which the
+// builder cannot express and which run through gorm's Raw and Exec: the
+// claim (a recursive CTE, see [Store.Claim]) and the advisory key locks. The
+// DDL of [Store.Schema] is the third piece of SQL text.
 // Rows are claimed with FOR UPDATE SKIP LOCKED; for a non-empty ordering key
 // a relay claims a run of rows only by locking the key's oldest row, so
 // per-key order holds with any number of relays. Each claim gets a new
@@ -27,6 +31,7 @@ package pgx
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,9 +47,11 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/dungnh3/kitchen/errs"
 	"github.com/dungnh3/kitchen/pgx"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
 	"github.com/dungnh3/kitchen/pubsub"
 	"github.com/dungnh3/kitchen/pubsub/outbox"
 )
@@ -97,13 +104,39 @@ func New(db *gorm.DB, opts ...Option) (*Store, error) {
 	return s, nil
 }
 
-// conn returns the connection pool of db for ctx. The store runs its own
-// SQL on it (native $n placeholders, pgx array encoding), which bypasses
-// gorm's callbacks and so any read-replica routing: the outbox always runs
-// on the primary.
-func conn(ctx context.Context, db *gorm.DB) gorm.ConnPool {
-	return db.WithContext(ctx).Statement.ConnPool
+// primary returns the DB for ctx, routed to the primary: the outbox must
+// never read from a replica.
+func (s *Store) primary(ctx context.Context) *gorm.DB {
+	return pgxgorm.Primary(s.db).WithContext(ctx)
 }
+
+// tbl starts a query on the outbox table of db (a DB, or the tx of a
+// transaction), clear of any condition db may carry.
+func (s *Store) tbl(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).Table(s.table)
+}
+
+// row is a row of the outbox table, as far as the store reads or writes it.
+type row struct {
+	ID          int64 `gorm:"column:id;primaryKey"`
+	Topic       string
+	OrderingKey string
+	Payload     []byte
+	Attributes  string
+	Attempts    int
+	ClaimToken  int64
+	// ByKey is whether the claim found the row through the key scan; only
+	// Claim selects it.
+	ByKey bool `gorm:"->"`
+}
+
+// after is the database time d from now. Claims compare available_at with the
+// database's now(), so a skewed application clock cannot shift retries.
+func after(d time.Duration) clause.Expr {
+	return gorm.Expr("now() + ?::bigint * interval '1 microsecond'", d.Microseconds())
+}
+
+var now = gorm.Expr("now()")
 
 // Schema returns the DDL for the outbox table and its indexes. It is
 // idempotent: on an existing table it adds the claim_token column and any
@@ -149,8 +182,7 @@ CREATE INDEX IF NOT EXISTS %[3]s ON %[1]s (id) WHERE ordering_key = '' AND dead_
 // CreateTable executes Schema. Prefer running Schema through your migration
 // tool in production.
 func (s *Store) CreateTable(ctx context.Context) error {
-	_, err := conn(ctx, s.db).ExecContext(ctx, s.Schema())
-	return pgx.MapError(err)
+	return pgx.MapError(s.primary(ctx).Exec(s.Schema()).Error)
 }
 
 // Enqueue inserts msgs for topic within tx, a *gorm.DB inside a transaction
@@ -172,16 +204,14 @@ func (s *Store) Enqueue(ctx context.Context, tx *gorm.DB, topic string, msgs ...
 	if tx == nil || topic == "" {
 		return errors.New("outbox/pgx: nil tx or empty topic")
 	}
-	c := conn(ctx, tx)
-	if _, ok := c.(gorm.TxCommitter); !ok {
+	tx = tx.WithContext(ctx)
+	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
 		return errors.New("outbox/pgx: tx is not in a transaction")
 	}
 	if len(msgs) == 0 {
 		return nil
 	}
-	keys := make([]string, len(msgs))
-	payloads := make([][]byte, len(msgs))
-	attrs := make([]string, len(msgs))
+	rows := make([]row, len(msgs))
 	var locks []int64
 	for i, m := range msgs {
 		if m == nil {
@@ -198,27 +228,24 @@ func (s *Store) Enqueue(ctx context.Context, tx *gorm.DB, topic string, msgs ...
 		if err != nil {
 			return err
 		}
-		keys[i], payloads[i], attrs[i] = m.Key, m.Data, string(b)
+		rows[i] = row{Topic: topic, OrderingKey: m.Key, Payload: m.Data, Attributes: string(b)}
+		if rows[i].Payload == nil {
+			rows[i].Payload = []byte{}
+		}
 		if m.Key != "" {
 			locks = append(locks, s.KeyLockID(m.Key))
 		}
-		if payloads[i] == nil {
-			payloads[i] = []byte{}
-		}
 	}
-	if len(locks) > 0 {
-		slices.Sort(locks)
-		locks = slices.Compact(locks)
-		// unnest emits the array in order, so the locks are taken in
-		// ascending order.
-		if _, err := c.ExecContext(ctx, "SELECT count(pg_advisory_xact_lock(l)) FROM unnest($1::bigint[]) AS u(l)", locks); err != nil {
+	slices.Sort(locks)
+	for _, l := range slices.Compact(locks) { // ascending order: no deadlock between enqueuers
+		// gorm's builder has no advisory lock.
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", l).Error; err != nil {
 			return pgx.MapError(fmt.Errorf("outbox/pgx: lock keys: %w", err))
 		}
 	}
-	q := fmt.Sprintf(`INSERT INTO %s (topic, ordering_key, payload, attributes)
-SELECT $1, u.k, u.p, u.a::jsonb FROM unnest($2::text[], $3::bytea[], $4::text[]) WITH ORDINALITY AS u(k, p, a, n)
-ORDER BY u.n`, s.ident)
-	if _, err := c.ExecContext(ctx, q, topic, keys, payloads, attrs); err != nil {
+	// One INSERT: the identity values follow the order of the rows.
+	err := s.tbl(tx).Select("topic", "ordering_key", "payload", "attributes").Create(&rows).Error
+	if err != nil {
 		return pgx.MapError(fmt.Errorf("outbox/pgx: enqueue: %w", err))
 	}
 	return nil
@@ -245,18 +272,20 @@ func (s *Store) KeyLockID(key string) int64 {
 	return int64(h.Sum64()) //nolint:gosec // reinterpreting the hash bits as a bigint is intended
 }
 
-// claimQuery returns the claim statement: $1 limit, $2 lease in ms, $3 the
-// key cursor, $4 the age window. It returns the claimed rows plus whether
-// each was found by the key scan.
+// claimQuery returns the claim statement, with the named arguments @limit,
+// @lease (milliseconds), @cursor (the key cursor) and @window (the age
+// window). It returns the claimed rows plus whether each was found by the key
+// scan. gorm's builder cannot express a recursive CTE with lateral joins and
+// FOR UPDATE SKIP LOCKED, so this statement runs through gorm's Raw.
 //
 // Heads (the oldest live row of a key, due and unleased) come from two
 // sources, so the cost does not grow with the rows queued behind a key:
 //
-//   - by_age: the oldest $4 due keyed rows in id order, kept if no older live
+//   - by_age: the oldest @window due keyed rows in id order, kept if no older live
 //     row of the key exists (an index probe of _key_idx). This keeps the
 //     claim oldest-first.
 //   - by_key: a loose index scan of _key_idx over the distinct keys after
-//     the cursor $3, one probe per key, until $1 due heads are found. Keys
+//     the cursor, one probe per key, until @limit due heads are found. Keys
 //     behind a long or blocked key (whose queued rows fill the age window)
 //     are still served; the cursor rotates the scan over the key space.
 //
@@ -266,12 +295,12 @@ func (s *Store) KeyLockID(key string) int64 {
 // head's topic (bool_and stops the run at the first row that is not). Rows
 // after the head are only claimed by the relay holding the head's lock, so
 // runs can neither overlap nor overtake each other. free takes due unkeyed
-// rows through _free_idx. The union is cut to $1 rows in id order, which
+// rows through _free_idx. The union is cut to @limit rows in id order, which
 // keeps every run a prefix of itself.
 func (s *Store) claimQuery() string {
 	return fmt.Sprintf(`WITH RECURSIVE keys(k) AS (
     (SELECT n.ordering_key FROM %[1]s n
-     WHERE n.ordering_key > $3 AND n.ordering_key <> '' AND n.dead_at IS NULL
+     WHERE n.ordering_key > @cursor AND n.ordering_key <> '' AND n.dead_at IS NULL
      ORDER BY n.ordering_key LIMIT 1)
     UNION ALL
     SELECT (SELECT n.ordering_key FROM %[1]s n
@@ -286,7 +315,7 @@ func (s *Store) claimQuery() string {
     ) h
     WHERE keys.k IS NOT NULL AND h.available_at <= now()
       AND (h.claimed_until IS NULL OR h.claimed_until < now())
-    LIMIT $1
+    LIMIT @limit
 ), by_age AS (
     SELECT w.id FROM (
         SELECT o.id, o.ordering_key FROM %[1]s o
@@ -294,7 +323,7 @@ func (s *Store) claimQuery() string {
           AND o.available_at <= now()
           AND (o.claimed_until IS NULL OR o.claimed_until < now())
         ORDER BY o.id
-        LIMIT $4
+        LIMIT @window
     ) w
     WHERE NOT EXISTS (SELECT 1 FROM %[1]s h
         WHERE h.ordering_key = w.ordering_key AND h.ordering_key <> ''
@@ -307,7 +336,7 @@ func (s *Store) claimQuery() string {
     WHERE o.dead_at IS NULL AND o.available_at <= now()
       AND (o.claimed_until IS NULL OR o.claimed_until < now())
     ORDER BY o.id
-    LIMIT $1
+    LIMIT @limit
     FOR UPDATE OF o SKIP LOCKED
 ), runs AS (
     SELECT r.id FROM heads hd CROSS JOIN LATERAL (
@@ -318,7 +347,7 @@ func (s *Store) claimQuery() string {
             WHERE n.ordering_key = hd.ordering_key AND n.ordering_key <> ''
               AND n.dead_at IS NULL AND n.id > hd.id
             ORDER BY n.id
-            LIMIT $1 - 1
+            LIMIT @limit - 1
         ) f
     ) r
     WHERE r.contiguous
@@ -328,16 +357,16 @@ func (s *Store) claimQuery() string {
       AND o.available_at <= now()
       AND (o.claimed_until IS NULL OR o.claimed_until < now())
     ORDER BY o.id
-    LIMIT $1
+    LIMIT @limit
     FOR UPDATE SKIP LOCKED
 ), cand AS (
     SELECT id, by_key FROM heads
     UNION ALL SELECT id, false FROM runs
     UNION ALL SELECT id, false FROM free
     ORDER BY id
-    LIMIT $1
+    LIMIT @limit
 )
-UPDATE %[1]s t SET claimed_until = now() + ($2::bigint * interval '1 millisecond'),
+UPDATE %[1]s t SET claimed_until = now() + (CAST(@lease AS bigint) * interval '1 millisecond'),
     attempts = t.attempts + 1, claim_token = t.claim_token + 1
 FROM cand WHERE t.id = cand.id
 RETURNING t.id, t.topic, t.ordering_key, t.payload, t.attributes, t.attempts, t.claim_token, cand.by_key`, s.ident)
@@ -367,131 +396,128 @@ func (s *Store) Claim(ctx context.Context, limit int, lease time.Duration) ([]ou
 // claim runs the claim statement and returns the records plus the next key
 // cursor.
 func (s *Store) claim(ctx context.Context, limit int, lease time.Duration, cursor string) ([]outbox.Record, string, error) {
-	rows, err := conn(ctx, s.db).QueryContext(ctx, s.claimQuery(), limit, lease.Milliseconds(), cursor, limit*ageWindowFactor)
+	var rows []row
+	err := s.primary(ctx).Raw(s.claimQuery(),
+		sql.Named("limit", limit), sql.Named("lease", lease.Milliseconds()),
+		sql.Named("cursor", cursor), sql.Named("window", limit*ageWindowFactor)).Scan(&rows).Error
 	if err != nil {
 		return nil, "", err
 	}
-	defer func() { _ = rows.Close() }()
 	next := ""
 	var recs []outbox.Record
-	for rows.Next() {
-		var r outbox.Record
-		var key string
-		var payload, rawAttrs []byte
-		var byKey bool
-		if err := rows.Scan(&r.ID, &r.Topic, &key, &payload, &rawAttrs, &r.Attempts, &r.Claim, &byKey); err != nil {
-			return nil, "", err
-		}
+	for _, x := range rows {
 		var attrs map[string]string
-		if err := json.Unmarshal(rawAttrs, &attrs); err != nil {
-			return nil, "", fmt.Errorf("attributes of row %d: %w", r.ID, err)
+		if err := json.Unmarshal([]byte(x.Attributes), &attrs); err != nil {
+			return nil, "", fmt.Errorf("attributes of row %d: %w", x.ID, err)
 		}
-		if byKey && key > next {
-			next = key
+		if x.ByKey && x.OrderingKey > next {
+			next = x.OrderingKey
 		}
+		payload := x.Payload
 		if payload == nil {
 			payload = []byte{}
 		}
-		r.Message = &pubsub.Message{Key: key, Data: payload, Attributes: attrs}
-		recs = append(recs, r)
+		recs = append(recs, outbox.Record{
+			ID: x.ID, Topic: x.Topic, Attempts: x.Attempts, Claim: x.ClaimToken,
+			Message: &pubsub.Message{Key: x.OrderingKey, Data: payload, Attributes: attrs},
+		})
 	}
-	return recs, next, rows.Err()
+	return recs, next, nil
 }
 
 // Sent implements [outbox.Store]: sent rows are deleted.
 func (s *Store) Sent(ctx context.Context, refs []outbox.Ref) error {
-	return s.settle(ctx, "sent", refs, fmt.Sprintf(
-		"DELETE FROM %s t USING unnest($1::bigint[], $2::bigint[]) AS u(id, claim) WHERE t.id = u.id AND t.claim_token = u.claim RETURNING t.id",
-		s.ident))
+	return s.settle(ctx, "sent", refs, func(q *gorm.DB, done *[]row) *gorm.DB {
+		return q.Delete(done)
+	})
 }
 
 // Failed implements [outbox.Store]. retryAt is applied as a delay from the
 // database clock.
 func (s *Store) Failed(ctx context.Context, ref outbox.Ref, cause error, retryAt time.Time) error {
-	return s.settle(ctx, "failed", []outbox.Ref{ref}, s.fencedUpdate(
-		"available_at = now() + ($3::bigint * interval '1 microsecond'), claimed_until = NULL, last_error = $4"),
-		delayUntil(retryAt), truncErr(cause))
+	return s.settle(ctx, "failed", []outbox.Ref{ref}, func(q *gorm.DB, done *[]row) *gorm.DB {
+		return q.Model(done).Updates(map[string]any{
+			"available_at":  after(until(retryAt)),
+			"claimed_until": nil,
+			"last_error":    truncErr(cause),
+		})
+	})
 }
 
 // Release implements [outbox.Store]: the rows are due again at retryAt
 // (applied as a delay from the database clock) and the current attempt is
 // not counted.
 func (s *Store) Release(ctx context.Context, refs []outbox.Ref, cause error, retryAt time.Time) error {
-	var lastErr *string
-	if cause != nil {
-		m := truncErr(cause)
-		lastErr = &m
-	}
-	return s.settle(ctx, "release", refs, s.fencedUpdate(
-		"available_at = now() + ($3::bigint * interval '1 microsecond'), claimed_until = NULL, attempts = greatest(t.attempts - 1, 0), last_error = coalesce($4, t.last_error)"),
-		delayUntil(retryAt), lastErr)
+	return s.settle(ctx, "release", refs, func(q *gorm.DB, done *[]row) *gorm.DB {
+		set := map[string]any{
+			"available_at":  after(until(retryAt)),
+			"claimed_until": nil,
+			"attempts":      gorm.Expr("greatest(attempts - 1, 0)"),
+		}
+		if cause != nil {
+			set["last_error"] = truncErr(cause)
+		}
+		return q.Model(done).Updates(set)
+	})
 }
 
 // Dead implements [outbox.Store]: the row is kept with dead_at set and is
 // never claimed again. Inspect dead rows with "WHERE dead_at IS NOT NULL";
 // replay one by setting dead_at = NULL, attempts = 0.
 func (s *Store) Dead(ctx context.Context, ref outbox.Ref, cause error) error {
-	return s.settle(ctx, "dead", []outbox.Ref{ref}, s.fencedUpdate(
-		"dead_at = now(), claimed_until = NULL, last_error = $3"), truncErr(cause))
+	return s.settle(ctx, "dead", []outbox.Ref{ref}, func(q *gorm.DB, done *[]row) *gorm.DB {
+		return q.Model(done).Updates(map[string]any{
+			"dead_at":       now,
+			"claimed_until": nil,
+			"last_error":    truncErr(cause),
+		})
+	})
 }
 
-// fencedUpdate returns an UPDATE of the rows in $1 (ids) whose claim_token
-// still equals $2 (claims), returning the ids it changed.
-func (s *Store) fencedUpdate(set string) string {
-	return fmt.Sprintf("UPDATE %s t SET %s FROM unnest($1::bigint[], $2::bigint[]) AS u(id, claim) WHERE t.id = u.id AND t.claim_token = u.claim RETURNING t.id",
-		s.ident, set)
-}
+// settleChunk bounds the refs of one statement (two parameters each).
+const settleChunk = 5000
 
-// settle runs a fenced statement (see fencedUpdate) for refs and reports
-// the refs it did not change as an [*outbox.ClaimLostError].
-func (s *Store) settle(ctx context.Context, op string, refs []outbox.Ref, q string, args ...any) error {
-	if len(refs) == 0 {
-		return nil
-	}
-	ids := make([]int64, len(refs))
-	claims := make([]int64, len(refs))
-	for i, r := range refs {
-		ids[i], claims[i] = r.ID, r.Claim
-	}
-	done, err := s.settled(ctx, q, append([]any{ids, claims}, args...))
-	if err != nil {
-		return pgx.MapError(fmt.Errorf("outbox/pgx: %s: %w", op, err))
-	}
-	if len(done) == len(refs) {
-		return nil
-	}
+// settle applies change to the rows of refs whose claim_token still equals
+// the claim, and reports the refs it did not change as an
+// [*outbox.ClaimLostError]. change runs on a query already limited to those
+// rows and returning their ids into done.
+func (s *Store) settle(ctx context.Context, op string, refs []outbox.Ref, change func(q *gorm.DB, done *[]row) *gorm.DB) error {
 	var lost []int64
-	for _, id := range ids {
-		if !slices.Contains(done, id) {
-			lost = append(lost, id)
+	for chunk := range slices.Chunk(refs, settleChunk) {
+		pairs := make([][]any, len(chunk))
+		for i, r := range chunk {
+			pairs[i] = []any{r.ID, r.Claim}
+		}
+		var done []row
+		q := s.tbl(s.primary(ctx)).Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).
+			Where("(id, claim_token) IN ?", pairs)
+		if err := change(q, &done).Error; err != nil {
+			return pgx.MapError(fmt.Errorf("outbox/pgx: %s: %w", op, err))
+		}
+		if len(done) == len(chunk) {
+			continue
+		}
+		changed := make(map[int64]bool, len(done))
+		for _, d := range done {
+			changed[d.ID] = true
+		}
+		for _, r := range chunk {
+			if !changed[r.ID] {
+				lost = append(lost, r.ID)
+			}
 		}
 	}
-	return &outbox.ClaimLostError{IDs: lost}
+	if len(lost) > 0 {
+		return &outbox.ClaimLostError{IDs: lost}
+	}
+	return nil
 }
 
-// settled runs q and returns the ids it reports.
-func (s *Store) settled(ctx context.Context, q string, args []any) ([]int64, error) {
-	rows, err := conn(ctx, s.db).QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// delayUntil converts retryAt into a delay from now in microseconds, which
-// the store adds to the database clock: claims compare available_at with
-// the database's now(), so a skewed application clock cannot shift retries.
-func delayUntil(retryAt time.Time) int64 {
-	return max(time.Until(retryAt), 0).Microseconds()
+// until converts retryAt into a delay from now, which the store adds to the
+// database clock: claims compare available_at with the database's now(), so a
+// skewed application clock cannot shift retries.
+func until(retryAt time.Time) time.Duration {
+	return max(time.Until(retryAt), 0)
 }
 
 func truncErr(err error) string {

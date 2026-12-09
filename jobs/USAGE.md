@@ -25,9 +25,10 @@ go get github.com/dungnh3/kitchen/jobs/pgx   # or jobs/mysql
 - `jobs/mysql`: MySQL 8.0.1+ driver, on a `*gorm.DB` from `mysqlx/gorm`.
 - `jobs/jobstest`: in-memory driver for tests.
 
-Both drivers take the service's `*gorm.DB` and run their own SQL on the
-connection behind it: always the primary when the DB has read replicas, and
-the caller's transaction in `InsertTx`.
+Both drivers take the service's `*gorm.DB` and build every statement with
+gorm's query builder, so gorm's logger sees them. They always run on the
+primary when the DB has read replicas, and on the caller's transaction in
+`InsertTx`. The DDL of `Schema()` is the one SQL text they keep.
 
 ## Quick start
 
