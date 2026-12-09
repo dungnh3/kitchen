@@ -1,9 +1,0 @@
-syntax = "proto3";
-
-package edge_gw.v1;
-
-// The requests and responses of InternalEdgeGwService.
-
-message InternalGreetingsRequest {}
-
-message InternalGreetingsResponse {}

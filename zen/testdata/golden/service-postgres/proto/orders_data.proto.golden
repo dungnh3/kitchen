@@ -1,5 +1,3 @@
 syntax = "proto3";
 
 package orders.v1;
-
-// The resources of orders, shared by the messages of both services.

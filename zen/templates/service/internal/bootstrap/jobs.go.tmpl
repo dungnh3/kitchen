@@ -1,0 +1,58 @@
+package bootstrap
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/dungnh3/kitchen/jobs"
+{%- if .MySQL %}
+	jobsmysql "github.com/dungnh3/kitchen/jobs/mysql"
+{%- else %}
+	jobspgx "github.com/dungnh3/kitchen/jobs/pgx"
+{%- end %}
+	"gorm.io/gorm"
+
+	"{% .Module %}/internal/scheduler"
+)
+
+// JobsClient inserts jobs; InsertTx queues one in the transaction of a
+// business write.
+type JobsClient = jobs.Client[*gorm.DB]
+
+func (d *Dependencies) newJobs(opts ...jobs.Option) (*JobsClient, error) {
+{%- if .MySQL %}
+	drv, err := jobsmysql.New(d.DB)
+{%- else %}
+	drv, err := jobspgx.New(d.DB)
+{%- end %}
+	if err != nil {
+		return nil, err
+	}
+	return jobs.NewClient(drv, append([]jobs.Option{
+		jobs.WithLogger(d.Logger),
+		jobs.WithTracerProvider(d.Telemetry.TracerProvider()),
+		jobs.WithMeterProvider(d.Telemetry.MeterProvider()),
+	}, opts...)...)
+}
+
+// JobsRunner runs the tasks of internal/scheduler. It returns nil when no
+// task is registered.
+func (d *Dependencies) JobsRunner() (func(context.Context) error, error) {
+	reg := jobs.NewRegistry()
+	if err := scheduler.RegisterTasks(reg, d.Logger); err != nil {
+		return nil, fmt.Errorf("register tasks: %w", err)
+	}
+	if len(reg.Kinds()) == 0 {
+		return nil, nil
+	}
+	c, err := d.newJobs(
+		jobs.WithRegistry(reg),
+		jobs.WithQueues(jobs.Queue{Name: "default", Workers: d.Config.Jobs.Workers}),
+		jobs.WithPeriodic(scheduler.PeriodicTasks()...),
+		jobs.WithShutdownTimeout(d.Config.Server.ShutdownTimeout),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return c.Run, nil
+}

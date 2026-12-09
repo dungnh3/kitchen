@@ -1,20 +1,18 @@
-// Package scheduler holds the work the worker runs on its own:
-{%- if .Lease %}
-//
-// Periodic jobs (Job, RunJobs) run on one worker replica at a time: the
-// replica that holds the job's lease runs it every interval, and another
-// replica takes over when that one stops or loses the lease. A run is
-// cancelled when the lease is lost, so a run must stop promptly once its
-// context is done.
-{%- end %}
-{%- if .Jobs %}
-//
-// Background tasks (RegisterTasks, PeriodicTasks) are typed jobs: their args
-// are stored as JSON in the "jobs" table, inserted in the same transaction
-// as the data they belong to, and run by the worker with
-// github.com/dungnh3/kitchen/jobs. A task can run more than once for a job
-// (after a crash or a lost lease). Work returns nil when done, an error to
-// retry with backoff, jobs.Cancel(err) to give up at once, or jobs.Snooze(d)
-// to run again later.
-{%- end %}
+// Package scheduler holds the background tasks that the worker runs with
+// kitchen jobs. A task can run more than once, so it must be idempotent.
 package scheduler
+
+import (
+	"github.com/dungnh3/kitchen/jobs"
+	"github.com/dungnh3/kitchen/log"
+)
+
+// RegisterTasks adds the worker of every task to reg, e.g.
+// jobs.Register(reg, sendEmailWorker{logger: logger}).
+func RegisterTasks(reg *jobs.Registry, logger *log.Logger) error {
+	return nil
+}
+
+func PeriodicTasks() []jobs.Periodic {
+	return nil
+}

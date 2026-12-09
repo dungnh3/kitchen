@@ -1,5 +1,0 @@
-syntax = "proto3";
-
-package edge_gw.v1;
-
-// The resources of edge-gw, shared by the messages of both services.

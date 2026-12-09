@@ -4,35 +4,23 @@ import (
 	"fmt"
 
 	"github.com/dungnh3/kitchen/errs"
-	"github.com/dungnh3/kitchen/log"
 	"github.com/dungnh3/kitchen/ratelimit"
 {%- if .Redis %}
 	ratelimitredis "github.com/dungnh3/kitchen/ratelimit/redis"
 {%- end %}
 
-	"{% .Module %}/config"
-	"{% .Module %}/internal/must"
+	"{% .Module %}/internal/bootstrap"
 )
 
-// RateLimitPolicy returns the rules of the service. Tune the numbers to the
-// real traffic of the service before relying on them in production.
-//
-// The default applies to every method without its own policy, with one set
-// of buckets per caller shared by all of them. To give a method its own
-// buckets, add it to the map keyed by its gRPC full method name, e.g.:
-//
-//	pb.{% .Pascal %}Service_Greetings_FullMethodName: {Limits: []ratelimit.Limit{
-//		{Rule: ratelimit.Rule{Rate: 30, Per: time.Minute}, By: ratelimit.ByUser},
-//		{Rule: ratelimit.Rule{Rate: 100, Per: time.Minute}, By: ratelimit.ByIP},
-//	}},
+// RateLimitPolicy returns the default policy and the per-method ones,
+// keyed by gRPC full method name.
 func RateLimitPolicy() (def ratelimit.Policy, methods map[string]ratelimit.Policy) {
 	return ratelimit.Policy{Limits: ratelimit.DefaultLimits()}, map[string]ratelimit.Policy{}
 }
 
-// RateLimit returns the limiter of the server. The caller is the verified
-// user, else the device or the client IP{% if .Redis %}; the buckets are shared by the
-// instances through Redis{% else %}; the buckets are per instance{% end %}.
-func RateLimit(cfg config.RateLimit, deps *must.Dependencies, errh *errs.Handler, logger *log.Logger) (*ratelimit.Limiter, error) {
+{% if not .Redis %}// RateLimit keeps the buckets in process, per instance.
+{% end %}func RateLimit(deps *bootstrap.Dependencies, errh *errs.Handler) (*ratelimit.Limiter, error) {
+	cfg := deps.Config.RateLimit
 	def, methods := RateLimitPolicy()
 	rlCfg := ratelimit.Config{
 		Default:       &def,
@@ -42,7 +30,7 @@ func RateLimit(cfg config.RateLimit, deps *must.Dependencies, errh *errs.Handler
 		DryRun:        cfg.DryRun,
 		Disabled:      !cfg.Enabled,
 		Errors:        errh,
-		Logger:        logger,
+		Logger:        deps.Logger,
 		MeterProvider: deps.Telemetry.MeterProvider(),
 	}
 {%- if .Redis %}

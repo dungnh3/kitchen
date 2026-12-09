@@ -1,0 +1,168 @@
+// Package bootstrap starts a process of the service: logging, configuration,
+// and the dependencies shared by the server and the worker.
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"slices"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/dungnh3/kitchen/log"
+	kprom "github.com/dungnh3/kitchen/otelx/prometheus"
+	"github.com/dungnh3/kitchen/otelx/sdk"
+	"github.com/dungnh3/kitchen/server"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
+
+	"github.com/acme/billing/config"
+	"github.com/acme/billing/internal/repositories"
+)
+
+const Name = "billing"
+
+type Dependencies struct {
+	Config     *config.Config
+	Logger     *log.Logger
+	Version    string
+	Telemetry  *sdk.Telemetry
+	Registry   *prometheus.Registry
+	DB         *gorm.DB
+	Repository repositories.Repository
+	Redis      redis.UniversalClient
+	Broker     Broker
+
+	closers   []func(context.Context) error
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// Run sets up logging, loads and checks the configuration, opens the
+// dependencies and calls fn with a context cancelled by SIGINT or SIGTERM.
+// check may be nil.
+func Run(version string, check func(*config.Config) error, fn func(context.Context, *Dependencies) error) (err error) {
+	logOpts, logErr := log.OptionsFromEnv()
+	logger, err := log.Setup(logOpts)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if logErr != nil {
+		logger.WarnContext(ctx, "invalid logging environment", log.Err(logErr))
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if check != nil {
+		if err := check(cfg); err != nil {
+			return fmt.Errorf("config: %w", err)
+		}
+	}
+
+	deps, err := open(ctx, cfg, logger, version)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, deps.Close(ctx)) }()
+	return fn(ctx, deps)
+}
+
+// open opens every dependency. On error, the ones already opened are closed.
+func open(ctx context.Context, cfg *config.Config, logger *log.Logger, version string) (d *Dependencies, err error) {
+	d = &Dependencies{Config: cfg, Logger: logger, Version: version, Registry: prometheus.NewRegistry()}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, d.Close(ctx))
+		}
+	}()
+
+	if d.Telemetry, err = openTelemetry(ctx, cfg, logger, version, d.Registry); err != nil {
+		return d, err
+	}
+	d.onClose(d.Telemetry.Shutdown)
+
+	if err := d.openPostgres(ctx); err != nil {
+		return d, err
+	}
+
+	if d.Redis, err = openRedis(ctx, cfg.Redis, d.Telemetry); err != nil {
+		return d, err
+	}
+	d.onClose(func(context.Context) error { return d.Redis.Close() })
+
+	if d.Broker, err = d.openBroker(ctx); err != nil {
+		return d, fmt.Errorf("broker: %w", err)
+	}
+	d.onClose(d.Broker.Close)
+	return d, nil
+}
+
+// openTelemetry exports traces over OTLP only when an OTLP endpoint is set
+// in the environment, and serves metrics on the admin port.
+func openTelemetry(ctx context.Context, cfg *config.Config, logger *log.Logger, version string, reg *prometheus.Registry) (*sdk.Telemetry, error) {
+	otlp := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != ""
+	telCfg := sdk.Config{
+		Disabled:       !otlp && cfg.Admin.Addr() == "",
+		Logger:         logger,
+		ServiceName:    Name,
+		ServiceVersion: version,
+		Environment:    cfg.Environment,
+		// Clients on the internet must not decide what is sampled.
+		IgnoreRemoteSampled: true,
+	}
+	if !otlp {
+		telCfg.Traces.Exporter = sdk.ExporterNone
+	}
+	if cfg.Admin.Addr() != "" {
+		r, err := kprom.NewReader(kprom.Options{Registerer: reg})
+		if err != nil {
+			return nil, fmt.Errorf("prometheus: %w", err)
+		}
+		telCfg.MetricReaders = append(telCfg.MetricReaders, r)
+	}
+	tel, err := sdk.Setup(ctx, telCfg)
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: %w", err)
+	}
+	return tel, nil
+}
+
+func (d *Dependencies) onClose(f func(context.Context) error) { d.closers = append(d.closers, f) }
+
+// Close releases the dependencies in reverse order, within 10s even when
+// ctx is already cancelled.
+func (d *Dependencies) Close(ctx context.Context) error {
+	d.closeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		for _, f := range slices.Backward(d.closers) {
+			d.closeErr = errors.Join(d.closeErr, f(ctx))
+		}
+	})
+	return d.closeErr
+}
+
+func (d *Dependencies) Checks() []server.Check {
+	return []server.Check{
+		{Name: "postgres", Func: d.Repository.Ping},
+		{Name: "redis", Func: func(ctx context.Context) error { return d.Redis.Ping(ctx).Err() }},
+	}
+}
+
+func (d *Dependencies) AdminOptions() []server.AdminOption {
+	return []server.AdminOption{
+		server.WithPprof(),
+		server.WithAdminHandler("GET /metrics", promhttp.HandlerFor(d.Registry, promhttp.HandlerOpts{})),
+	}
+}

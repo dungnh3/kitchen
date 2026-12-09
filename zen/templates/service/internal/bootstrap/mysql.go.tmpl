@@ -1,0 +1,58 @@
+package bootstrap
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/dungnh3/kitchen/mysqlx"
+	mysqlxgorm "github.com/dungnh3/kitchen/mysqlx/gorm"
+
+	"{% .Module %}/config"
+	"{% .Module %}/internal/repositories/mysql"
+)
+
+func (d *Dependencies) openMySQL(ctx context.Context) error {
+	primary, err := d.openSQL(ctx, d.Config.MySQL)
+	if err != nil {
+		return fmt.Errorf("mysql: %w", err)
+	}
+	d.onClose(func(context.Context) error { return primary.Close() })
+	replicas := make([]*sql.DB, 0, len(d.Config.Replicas))
+	for i, r := range d.Config.Replicas {
+		db, err := d.openSQL(ctx, r)
+		if err != nil {
+			return fmt.Errorf("mysql replica %d: %w", i, err)
+		}
+		d.onClose(func(context.Context) error { return db.Close() })
+		replicas = append(replicas, db)
+	}
+	if d.DB, err = mysqlxgorm.Open(primary, mysqlxgorm.Options{Replicas: replicas}); err != nil {
+		return fmt.Errorf("mysql: %w", err)
+	}
+	d.Repository = mysql.New(d.DB)
+	return nil
+}
+
+func (d *Dependencies) openSQL(ctx context.Context, c config.MySQL) (*sql.DB, error) {
+	if c.Host == "" {
+		return nil, errors.New("host is required")
+	}
+	port := c.Port
+	if port == 0 {
+		port = 3306
+	}
+	return mysqlx.Open(ctx, mysqlx.Config{
+		Addr:         fmt.Sprintf("%s:%d", c.Host, port),
+		User:         c.Username,
+		Password:     c.Password,
+		Database:     c.Database,
+		TLSMode:      c.TLSMode,
+		MaxOpenConns: c.MaxOpenConns,
+	},
+		mysqlx.WithLogger(d.Logger),
+		mysqlx.WithTracerProvider(d.Telemetry.TracerProvider()),
+		mysqlx.WithMeterProvider(d.Telemetry.MeterProvider()),
+	)
+}

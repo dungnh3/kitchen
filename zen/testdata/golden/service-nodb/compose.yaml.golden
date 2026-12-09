@@ -1,3 +1,0 @@
-# Local dependencies for "make run". Start them with
-# "make init-db" and stop them with "make down". Not for production.
-services:

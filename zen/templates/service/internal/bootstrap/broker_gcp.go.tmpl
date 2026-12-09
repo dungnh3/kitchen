@@ -1,0 +1,59 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+
+	gpubsub "cloud.google.com/go/pubsub/v2"
+	"github.com/dungnh3/kitchen/pubsub"
+	"github.com/dungnh3/kitchen/pubsub/gcp"
+)
+
+type Broker interface {
+	pubsub.Publisher
+	Source(subscription string) (pubsub.Source, error)
+}
+
+type gcpBroker struct {
+	*gcp.Publisher
+	client *gpubsub.Client
+	d      *Dependencies
+}
+
+// openBroker uses Application Default Credentials, or the emulator at
+// PUBSUB_EMULATOR_HOST.
+func (d *Dependencies) openBroker(ctx context.Context) (Broker, error) {
+	client, err := gpubsub.NewClient(ctx, d.Config.PubSub.Project)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := gcp.NewPublisher(client)
+	if err != nil {
+		return nil, errors.Join(err, client.Close())
+	}
+	return &gcpBroker{Publisher: pub, client: client, d: d}, nil
+}
+
+func (b *gcpBroker) Source(subscription string) (pubsub.Source, error) {
+	return gcp.NewSource(b.client, subscription,
+		gcp.WithSubscriptionConfig(b.d.Config.PubSub.Ordered, b.d.Config.PubSub.MaxDeliveryAttempts),
+		gcp.WithSourceLogger(b.d.Logger))
+}
+
+func (b *gcpBroker) Close(ctx context.Context) error {
+	return errors.Join(b.Publisher.Close(ctx), b.client.Close())
+}
+
+// Subscribe returns the runner that consumes subscription with h. Brokers
+// deliver at least once, so h must be idempotent.
+func (d *Dependencies) Subscribe(subscription string, h pubsub.Handler, opts ...pubsub.Option) (func(context.Context) error, error) {
+	src, err := d.Broker.Source(subscription)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := pubsub.NewSubscriber(src, h, append([]pubsub.Option{pubsub.WithLogger(d.Logger)}, opts...)...)
+	if err != nil {
+		return nil, err
+	}
+	return sub.Run, nil
+}

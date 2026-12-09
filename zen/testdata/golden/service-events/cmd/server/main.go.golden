@@ -1,85 +1,33 @@
-// Command server runs the billing service.
-//
-// Usage:
-//
-//	server [serve]   serve gRPC and REST until SIGINT or SIGTERM
-//	server worker    do the background work until SIGINT or SIGTERM
-//
-// The configuration is config/default.yaml plus the environment; see
-// package config.
 package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/dungnh3/kitchen/auth"
 	xcontext "github.com/dungnh3/kitchen/context"
 	"github.com/dungnh3/kitchen/errs"
-	"github.com/dungnh3/kitchen/log"
 	"github.com/dungnh3/kitchen/server"
 
 	"github.com/acme/billing/config"
+	"github.com/acme/billing/internal/bootstrap"
 	xerr "github.com/acme/billing/internal/errors"
 	"github.com/acme/billing/internal/middleware"
-	"github.com/acme/billing/internal/must"
 	"github.com/acme/billing/internal/services"
 )
 
-// version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := bootstrap.Run(version, (*config.Config).ValidateAuth, serve); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
-	// Install kitchen's process logger first: every package (server, pgx,
-	// auth, otelx, ...) logs through log.Default(). LOG_LEVEL, LOG_FORMAT,
-	// LOG_SCHEMA and LOG_OUTPUT configure it; the default output is stdout.
-	logOpts, logErr := log.OptionsFromEnv()
-	logger, err := log.Setup(logOpts)
-	if err != nil {
-		return err
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if logErr != nil {
-		logger.WarnContext(ctx, "invalid logging environment", log.Err(logErr))
-	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	switch {
-	case len(args) == 0 || len(args) == 1 && args[0] == "serve":
-		return serve(ctx, cfg, logger)
-	case len(args) == 1 && args[0] == "worker":
-		return runWorker(ctx, cfg, logger)
-	default:
-		return errors.New("usage: server [serve | worker]")
-	}
-}
-
-// serve serves the API until ctx is cancelled, then shuts down gracefully.
-func serve(ctx context.Context, cfg *config.Config, logger *log.Logger) (err error) {
-	if err := cfg.ValidateAuth(); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	deps, err := must.InitDependencies(ctx, cfg, logger, version)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, deps.Close(ctx)) }()
+func serve(ctx context.Context, deps *bootstrap.Dependencies) error {
+	cfg, logger := deps.Config, deps.Logger
 
 	bundle, err := xerr.NewBundle()
 	if err != nil {
@@ -87,13 +35,13 @@ func serve(ctx context.Context, cfg *config.Config, logger *log.Logger) (err err
 	}
 	errh := errs.NewHandler(errs.Config{Logger: logger, Localizer: bundle, Domain: cfg.Server.ErrorDomain})
 
-	limiter, err := middleware.RateLimit(cfg.RateLimit, deps, errh, logger)
+	limiter, err := middleware.RateLimit(deps, errh)
 	if err != nil {
 		return err
 	}
-	serverOpts := []server.Option{
+	opts := []server.Option{
 		server.WithLogger(logger),
-		server.WithVersion(version),
+		server.WithVersion(deps.Version),
 		server.WithErrors(errh),
 		server.WithGRPCAddr(cfg.Server.GRPC.Addr()),
 		server.WithHTTPAddr(cfg.Server.HTTP.Addr()),
@@ -104,34 +52,42 @@ func serve(ctx context.Context, cfg *config.Config, logger *log.Logger) (err err
 		server.WithShutdownDelay(cfg.Server.ShutdownDelay),
 		server.WithShutdownTimeout(cfg.Server.ShutdownTimeout),
 		server.WithReadiness(deps.Checks()...),
-		server.WithServices(services.NewService(cfg, logger, deps)),
+		server.WithServices(services.New(deps)),
 	}
 	if len(cfg.Server.TrustedProxies) > 0 {
 		tp, err := xcontext.NewTrustedProxies(cfg.Server.TrustedProxies...)
 		if err != nil {
 			return fmt.Errorf("server.trusted_proxies: %w", err)
 		}
-		serverOpts = append(serverOpts, server.WithTrustedProxies(tp))
+		opts = append(opts, server.WithTrustedProxies(tp))
 	}
 	if addr := cfg.Admin.Addr(); addr != "" {
-		serverOpts = append(serverOpts, server.WithAdmin(addr, deps.AdminOptions()...))
+		opts = append(opts, server.WithAdmin(addr, deps.AdminOptions()...))
 	}
 	if cfg.ReflectionEnabled {
-		serverOpts = append(serverOpts, server.WithReflection())
+		opts = append(opts, server.WithReflection())
+	}
+	if len(cfg.BlockedMethods) > 0 {
+		unary, stream := middleware.Blocked(cfg.BlockedMethods)
+		opts = append(opts, server.WithUnaryInterceptors(unary), server.WithStreamInterceptors(stream))
 	}
 
-	authn, closeAuth, err := middleware.Auth(cfg.Auth, deps, errh, logger)
+	authn, closeAuth, err := middleware.Auth(deps, errh)
 	if err != nil {
 		return err
 	}
 	defer closeAuth()
-	if authn == nil {
-		logger.WarnContext(ctx, "authentication is disabled (auth.disabled=true): every caller is anonymous")
-	} else {
-		serverOpts = append(serverOpts, server.WithAuth(authn), server.WithUserIDFrom(auth.SubjectFromContext))
+	switch {
+	case cfg.Auth.MockUsers:
+		logger.WarnContext(ctx, "authentication is disabled: the caller is the "+middleware.HeaderMockUserID+" header")
+		opts = append(opts, server.WithAuth(authn), server.WithForwardHeaders(middleware.HeaderMockUserID))
+	case authn == nil:
+		logger.WarnContext(ctx, "authentication is disabled: every caller is anonymous")
+	default:
+		opts = append(opts, server.WithAuth(authn), server.WithUserIDFrom(auth.SubjectFromContext))
 	}
 
-	srv, err := server.New(serverOpts...)
+	srv, err := server.New(opts...)
 	if err != nil {
 		return err
 	}

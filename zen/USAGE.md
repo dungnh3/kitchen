@@ -32,28 +32,31 @@ libraries. The generated project requires them in its own `go.mod`.
 ```bash
 zen new service -module github.com/acme/orders
 cd orders
-make init-db      # Postgres in Docker (compose.yaml)
+make init-db      # Postgres in Docker
 make migrate-up   # goose migrations/
-make run          # gRPC :10000, REST :8080, auth disabled
-curl -s localhost:8080/greetings
+make run          # gRPC :10000, REST :8080, mock users instead of tokens
+curl -s localhost:8080/readyz
 ```
 
-With a terminal, `zen new service` without `-module` asks for the missing
-values one question at a time and skips those given as flags. With `-yes`
-or without a terminal it uses flags only, which suits CI.
+With a terminal, `zen new service` without `-module` asks at most four
+questions: the module, the database, the features and, with `pubsub`, the
+broker. Flags skip their questions. The last element of the module names the
+service and its directory. With `-yes` or without a terminal it uses flags
+only, which suits CI.
 
 After writing the files zen runs `go get` (when the kitchen modules follow a
 branch), `go mod tidy` and `buf generate`, so `pb/` and `docs/*.swagger.json`
-exist and the project builds. `-no-generate` skips this step; zen then
-prints the commands to run.
+exist and the project builds. If that fails, zen prints the commands to
+finish by hand.
 
 The defaults are the safe ones:
 
-- auth is on and fail-closed (RFC 7662 introspection); only `make run` sets
-  `AUTH__DISABLED=true`, and `auth.disabled` is refused when
+- auth is on and fail-closed (RFC 7662 introspection) for every method,
+  internal ones included; only `make run` sets `AUTH__DISABLED=true` and
+  `AUTH__MOCK_USERS=true`, and both are refused when
   `environment=production`;
 - Postgres `sslmode: require`, MySQL `tls_mode: skip-verify` (encrypted) and
-  Redis `tls: true`; only the Makefile and compose turn TLS off locally;
+  Redis `tls: true`; only the Makefile turns TLS off locally;
 - rate limiting is on;
 - errors reach clients through `errs`, sanitised and localised by `i18n`.
 
@@ -63,43 +66,38 @@ The defaults are the safe ones:
 
 | Flag | Default | Use |
 |---|---|---|
-| `-module` | (asked) | Go module path. Required with `-yes`. |
-| `-name` | last element of `-module` | Service name (lower-case kebab). Proto files and the package use its snake form. |
+| `-module` | (asked) | Go module path. Required with `-yes`. Its last element is the service name (lower-case kebab); proto files and the package use its snake form. |
 | `-dir` | last element of `-module` | Output directory. Must not exist or be empty apart from `.git` and IDE folders. `.` writes into the current directory. |
-| `-description` | empty | One line for the README. |
 | `-db` | `postgres` | `postgres`, `mysql` or `none`. |
 | `-with` | none | Comma-separated features, see below. |
 | `-pubsub` | `gcp` | Broker with `-with pubsub`: `gcp`, `kafka` or `sqs`. |
 | `-kitchen-version` | `main` | A release (`v0.1.0`) is written into `go.mod`; a branch or commit is resolved by `go get` into pseudo-versions. |
 | `-yes` | false | Never prompt. |
-| `-dry-run` | false | List the files; write nothing. |
-| `-no-generate` | false | Skip `go mod tidy` and `buf generate`. |
 
 ### Features (`-with`)
 
 | Feature | Adds | Needs |
 |---|---|---|
-| `redis` | `internal/must/redis.go` (`redisx`); shared rate limits (`ratelimit/redis`) and a Redis cache of introspection results | |
-| `cache` | `internal/cache` on kitchen `cache`; `Greetings` reads its text through it | adds `redis` |
-| `lease` | `internal/scheduler` with a heartbeat job under a `lease` elector, run by `worker` | adds `redis` |
-| `pubsub` | `Greetings` publishes `GreetingSent`; `internal/consumers/greeting_sent.go` consumes it in `worker` | |
-| `outbox` | `Greetings` enqueues `GreetingSent` in a repository transaction (`pubsub/outbox/pgx`); `worker` relays it | `-db postgres`, `pubsub` |
-| `jobs` | `internal/must/jobs.go` (`jobs.Client[*gorm.DB]`) and an example task in `internal/scheduler`, run by `worker` | a SQL database |
-| `webhooks` | `internal/webhooks` (outgoing deliveries on `webhook/delivery`), run as a jobs task | `jobs` |
+| `redis` | `internal/bootstrap/redis.go` (`redisx`); shared rate limits (`ratelimit/redis`) and a Redis cache of introspection results | |
+| `pubsub` | `internal/bootstrap/broker.go`: publish with `deps.Broker`, consume in `cmd/worker` with `deps.Subscribe` | |
+| `jobs` | `internal/bootstrap/jobs.go` (`jobs.Client[*gorm.DB]`); register tasks in `internal/scheduler`, run by `cmd/worker` | a SQL database |
 
-`outbox` and `jobs` add their tables as the next goose migrations.
+`jobs` adds its table as the second goose migration. With `pubsub` or
+`jobs` zen adds `cmd/worker`; it refuses to start until a task or a
+subscriber is registered. zen generates no example methods, events or
+tasks.
 
 ### Examples
 
 ```bash
-# No database, custom name and directory.
+# No database, custom directory.
 zen new service -yes -module github.com/acme/edge-gw -db none -dir gw
 
-# Kafka events with an outbox and periodic jobs.
-zen new service -yes -module github.com/acme/billing -with pubsub,outbox,lease -pubsub kafka
+# Kafka events and shared rate limits.
+zen new service -yes -module github.com/acme/billing -with pubsub,redis -pubsub kafka
 
-# MySQL with background tasks, outgoing webhooks and a cache.
-zen new service -yes -module github.com/acme/shop -db mysql -with jobs,webhooks,cache
+# MySQL with background tasks.
+zen new service -yes -module github.com/acme/shop -db mysql -with jobs
 ```
 
 ## What you get
@@ -107,20 +105,19 @@ zen new service -yes -module github.com/acme/shop -db mysql -with jobs,webhooks,
 `zen new service -module github.com/acme/orders` (Postgres, no `-with`):
 
 ```text
-.github/pull_request_template.md
 .dockerignore  .gitignore  .golangci.yml
-Makefile  README.md  compose.yaml
+Makefile  README.md
 buf.yaml  buf.lock  buf.gen.yaml
 cmd/server/main.go
 config/config.go  config/default.yaml
 deploy/docker/Dockerfile
-docs/ENV.md
 internal/errors/errors.go  internal/errors/langs/en.json
-internal/middleware/auth.go  internal/middleware/ratelimit.go
+internal/middleware/auth.go  internal/middleware/mock_users.go
+internal/middleware/blocked.go  internal/middleware/ratelimit.go
 internal/models/models.go
-internal/must/dependencies.go  internal/must/postgres.go
+internal/bootstrap/bootstrap.go  internal/bootstrap/postgres.go
 internal/repositories/repositories.go  internal/repositories/postgres/postgres.go
-internal/services/service.go  internal/services/greetings.go
+internal/services/service.go
 migrations/00001_initdb.sql
 proto/orders_{service,message,data,internal_service,internal_message}.proto
 pb/  docs/*.swagger.json      (make gen)
@@ -128,22 +125,22 @@ pb/  docs/*.swagger.json      (make gen)
 
 | Path | Content |
 |---|---|
-| `cmd/server` | `log.Setup`, `config.Load`, then `serve` (default) or `worker` (with `pubsub`, `lease` or `jobs`). |
-| `config` | vulgen's nested keys in an embedded `default.yaml`; every key can be overridden as `KEY__SUB` (for example `SERVER__GRPC__PORT`). `Load` returns an error. `docs/ENV.md` lists the variables. |
-| `internal/must` | `Dependencies` (telemetry, gorm DB with replicas, repository, Redis, broker, jobs client) with `InitDependencies` and an idempotent `Close`. |
-| `internal/middleware` | Auth (`auth.NewIntrospection` + `auth.New`) and rate limits (`RateLimitPolicy`). Recovery, tracing and validation come from `server`. |
-| `internal/services` | `Service` registers `<Pascal>Service` and `Internal<Pascal>Service` on gRPC and the gateway. `Greetings` and `InternalGreetings` are the empty examples. |
+| `cmd/server`, `cmd/worker` | `main` calls `bootstrap.Run` with the server or the worker; no arguments. `cmd/worker` exists with `pubsub` or `jobs`. |
+| `config` | viper, as in vulgen: nested keys in an embedded `default.yaml`, every key overridable as `KEY__SUB` (for example `SERVER__GRPC__PORT`). `Load` returns an error and validates. One file. |
+| `internal/bootstrap` | `Run(version, check, fn)`: logging, signals, `config.Load`, `check` (`ValidateAuth` for the server), then `Dependencies` (config, logger, telemetry, gorm DB with replicas, repository, Redis, broker, jobs client) with an idempotent `Close`. |
+| `internal/middleware` | Auth (`auth.NewIntrospection` + `auth.New`), mock users for local runs (`X-Mock-User-Id`), rate limits (`RateLimitPolicy`) and `blocked_methods` (PERMISSION_DENIED, `METHOD_DISABLED`). Recovery, tracing and validation come from `server`. |
+| `internal/services` | `Service` registers the empty `<Pascal>Service` and `Internal<Pascal>Service` on gRPC. Add `RegisterGateway` with the first REST method (see the generated README). |
 | `internal/repositories` | `Repository` (`Ping`, `Transaction`) and its gorm implementation: `ReadDB` goes to a replica outside a transaction, `WriteDB` to the primary. |
 | `internal/errors` | Service errors (`errs.New(codes.X, "REASON")`) and their messages in `langs/*.json`. |
-| `proto` | Package `<snake>.v1`. `GET /greetings` (public) and `GET /internal/greetings` (internal). protovalidate rules apply on both transports. |
+| `proto` | Package `<snake>.v1`, both services empty. protovalidate rules apply on both transports. |
 | `migrations` | goose files; `make migrate-up/down/status/create` run the goose CLI. |
 
 ## Integration with kitchen
 
 Read the generated files; each one names the package it wires:
 
-- **Logging.** `main` calls `log.OptionsFromEnv` and `log.Setup` first and
-  passes the `*log.Logger` down. `LOG_LEVEL`, `LOG_FORMAT`, `LOG_SCHEMA` and
+- **Logging.** `bootstrap.Run` calls `log.OptionsFromEnv` and `log.Setup`
+  first; the logger is `deps.Logger`. `LOG_LEVEL`, `LOG_FORMAT`, `LOG_SCHEMA` and
   `LOG_OUTPUT` configure it.
 - **Server.** `server.New` with the service, `errs` handler, rate limiter,
   authenticator, readiness checks (`Dependencies.Checks`) and an optional
@@ -157,18 +154,18 @@ Read the generated files; each one names the package it wires:
   `mysqlx/gorm` with `Options.Replicas`.
 - **Auth.** Token introspection with `auth.RFC7662`; with `redis` the results
   are cached in Redis under `auth.cache_key`. The gRPC health service is
-  public; add public methods in `middleware.PublicMethods`.
+  public; add public methods in `middleware.PublicMethods`. Internal methods
+  need a token too. With `auth.disabled` and `auth.mock_users` (local only)
+  the caller is the `X-Mock-User-Id` header.
 - **Events.** `pubsub/gcp`, `pubsub/kafka` or `pubsub/sqs` behind the
-  `must.Broker` interface; consumers use `pubsub.NewSubscriber` with a JSON
-  handler. With `outbox` the event is written in the business transaction
-  and the worker relays it (polling).
-- **Jobs and leases.** `jobs/pgx` or `jobs/mysql` on gorm (insert in a
-  transaction with `InsertTx`); `lease/redis` keeps one replica on each
-  periodic job.
-- **Lint.** `.golangci.yml` mirrors the kitchen D5/D7 rules (depguard,
-  forbidigo) plus layer rules: models import nothing of the service,
-  repositories do not import handlers, handlers do not import repository
-  implementations. Keep it when you change the project.
+  `bootstrap.Broker` interface. `deps.Subscribe` builds a
+  `pubsub.NewSubscriber` runner for the worker; with Kafka it dead-letters to
+  `<topic>.dlq`. `LOCAL_SUBSCRIPTIONS`, `LOCAL_TOPICS` or `LOCAL_QUEUES` in
+  the Makefile list what `make init-db` creates.
+- **Jobs.** `jobs/pgx` or `jobs/mysql` on gorm (insert in a transaction
+  with `InsertTx`).
+- **Lint.** `.golangci.yml` holds the kitchen D5/D7 rules (depguard,
+  forbidigo). Keep it when you change the project.
 
 ## Advanced
 
@@ -178,7 +175,8 @@ Read the generated files; each one names the package it wires:
    `<snake>_message.proto` (or the internal pair), with an
    `google.api.http` option and protovalidate rules.
 2. `make gen`.
-3. Implement it on `Service` in a new file under `internal/services`.
+3. Implement it on `Service` in a new file under `internal/services`; for
+   the first REST method, add `RegisterGateway` too.
 4. Add a rate-limit policy for it in `middleware.RateLimitPolicy` if the
    default does not fit.
 
@@ -214,12 +212,13 @@ zen's own tests:
 go test -short ./...           # golden files and CLI
 go test ./... -update          # accept template changes, then review the diff
 go test -run TestGeneratedServiceBuilds ./...   # generate, build, vet and lint every variant
+ZEN_TEST_E2E=1 go test -run TestGeneratedServiceRuns ./...   # run every variant against Docker
 ```
 
 ## Production checklist
 
 - Set `environment: production`; it refuses `auth.disabled` and
-  `workers.webhooks.allow_http`.
+  `auth.mock_users`.
 - Set `auth.introspection_url`, `client_id`, `client_secret`, `audience` and,
   with Redis, a random `auth.cache_key` of at least 32 bytes.
 - Keep `sslmode: require` (or `verify-full`) and `redis.tls: true`.

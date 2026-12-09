@@ -1,8 +1,0 @@
-# Local dependencies for "make run" and "make run-worker". Start them with
-# "make init-db" and stop them with "make down". Not for production.
-services:
-  kafka:
-    # One KRaft node that advertises localhost:9092; "make init-db" creates the
-    # topics.
-    image: apache/kafka:4.2.0
-    ports: ["9092:9092"]

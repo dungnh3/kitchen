@@ -1,5 +1,3 @@
 syntax = "proto3";
 
 package shop.v1;
-
-// The resources of shop, shared by the messages of both services.

@@ -1,9 +1,3 @@
 syntax = "proto3";
 
 package notify.v1;
-
-// The requests and responses of InternalNotifyService.
-
-message InternalGreetingsRequest {}
-
-message InternalGreetingsResponse {}

@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 		}
 		switch args[1] {
 		case "service":
-			err = newService(ctx, args[2:], ask, stdout, stderr)
+			err = newService(ctx, args[2:], ask, generateService, stdout, stderr)
 		default:
 			err = fmt.Errorf("unknown template %q: zen generates services only (zen new service)", args[1])
 		}

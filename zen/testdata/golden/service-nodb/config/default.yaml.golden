@@ -1,25 +1,9 @@
-# Defaults of edge-gw. Override any key with an environment variable: the
-# key in upper case with "__" between the levels, e.g. SERVER__GRPC__PORT.
-# Every key must be listed here, or its environment variable is ignored.
+# Override any key with an environment variable: SERVER__GRPC__PORT,
+# AUTH__DISABLED. Lists are comma-separated.
 
-# =====================
-# Values that MUST be set per environment
-# =====================
-environment: local  # local, dev, staging, production
-
-# Token introspection (RFC 7662). disabled is refused in production.
-auth:
-  disabled: false
-  introspection_url: ""
-  client_id: ""
-  client_secret: ""
-  issuer: ""
-  audience: ""
-
-# =====================
-# Defaults (change them or keep them)
-# =====================
+environment: local  # production refuses auth.disabled and auth.mock_users
 reflection_enabled: false
+blocked_methods: []  # e.g. /edge_gateway.v1.EdgeGatewayService/Method
 
 server:
   grpc:
@@ -31,13 +15,21 @@ server:
   shutdown_delay: 5s
   shutdown_timeout: 30s
   trusted_proxies: []  # CIDRs of the proxies in front of the service
-  error_domain: edge-gw
+  error_domain: edge-gateway
 
 admin:
   port: 0  # 0: off. Never expose it publicly.
 
-# Rules are in internal/middleware/ratelimit.go.
+auth:
+  disabled: false
+  mock_users: false  # with disabled: the caller is the X-Mock-User-Id header
+  introspection_url: ""
+  client_id: ""
+  client_secret: ""
+  issuer: ""
+  audience: ""
+
 rate_limit:
   enabled: true
-  dry_run: false  # true: never block, only log requests that would be limited
-  whitelist: []   # e.g. ip:10.0.0.0/8,user:qa-1
+  dry_run: false
+  whitelist: []  # e.g. ip:10.0.0.0/8,user:qa-1

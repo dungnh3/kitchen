@@ -1,10 +1,5 @@
-// Package xerr holds the errors that the service returns to clients and
-// their messages.
-//
-// Declare an error once, as an errs sentinel with a stable reason, and add
-// its message to langs/en.json (and to langs/<language>.json for other
-// languages). The server localizes the message from the request's
-// Accept-Language.
+// Package xerr holds the errors returned to clients. Declare each one with
+// errs.New and a stable reason, and add its message to langs/en.json.
 package xerr
 
 import (
@@ -19,13 +14,8 @@ import (
 //go:embed langs/*.json
 var langs embed.FS
 
-// ErrGreetingNotFound is an example error. Return it, or errs.Wrap(cause,
-// ErrGreetingNotFound), from a method; the client gets NOT_FOUND with the
-// reason GREETING_NOT_FOUND.
-var ErrGreetingNotFound = errs.New(codes.NotFound, "GREETING_NOT_FOUND")
+var ErrMethodDisabled = errs.New(codes.PermissionDenied, "METHOD_DISABLED")
 
-// NewBundle returns the messages of every error: kitchen's built-in ones
-// and those in langs/.
 func NewBundle() (*i18n.Bundle, error) {
 	return i18n.New(language.English, i18n.WithDefaults(), i18n.WithFS(langs, "langs/*.json"))
 }

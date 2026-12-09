@@ -1,0 +1,71 @@
+package middleware
+
+import (
+	"context"
+	"net/http"
+	"unicode"
+
+	"github.com/dungnh3/kitchen/auth"
+	xcontext "github.com/dungnh3/kitchen/context"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+)
+
+// HeaderMockUserID is read only with auth.disabled and auth.mock_users,
+// which config refuses in production.
+const HeaderMockUserID = "X-Mock-User-Id"
+
+const maxMockUserIDLen = 128
+
+// mockUsers takes the caller from HeaderMockUserID and never rejects a call.
+type mockUsers struct{}
+
+func (mockUsers) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(withMockUser(ctx, incoming(ctx)), req)
+	}
+}
+
+func (mockUsers) StreamServerInterceptor() grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		return handler(srv, &mockStream{ServerStream: ss, ctx: withMockUser(ss.Context(), incoming(ss.Context()))})
+	}
+}
+
+func (mockUsers) AuthenticateHTTP(r *http.Request, _ string) (context.Context, error) {
+	return withMockUser(r.Context(), r.Header.Get(HeaderMockUserID)), nil
+}
+
+func incoming(ctx context.Context) string {
+	if vs := metadata.ValueFromIncomingContext(ctx, HeaderMockUserID); len(vs) > 0 {
+		return vs[0]
+	}
+	return ""
+}
+
+func withMockUser(ctx context.Context, id string) context.Context {
+	if !validMockUserID(id) {
+		return ctx
+	}
+	ctx = auth.NewContext(ctx, &auth.Principal{Subject: id})
+	return xcontext.WithUserID(ctx, id)
+}
+
+func validMockUserID(id string) bool {
+	if id == "" || len(id) > maxMockUserIDLen {
+		return false
+	}
+	for _, r := range id {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}
+
+type mockStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *mockStream) Context() context.Context { return s.ctx }

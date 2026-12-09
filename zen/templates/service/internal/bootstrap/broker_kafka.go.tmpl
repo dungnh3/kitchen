@@ -1,0 +1,71 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/tls"
+
+	"github.com/dungnh3/kitchen/pubsub"
+	"github.com/dungnh3/kitchen/pubsub/kafka"
+	"github.com/twmb/franz-go/pkg/kgo"
+)
+
+type Broker interface {
+	pubsub.Publisher
+	Source(topic, group string) (pubsub.Source, error)
+}
+
+type kafkaBroker struct {
+	*kafka.Publisher
+	client *kgo.Client
+	opts   []kgo.Opt
+	d      *Dependencies
+}
+
+func (d *Dependencies) openBroker(_ context.Context) (Broker, error) {
+	opts := []kgo.Opt{kgo.SeedBrokers(d.Config.PubSub.Brokers...)}
+	if d.Config.PubSub.TLS {
+		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}))
+	}
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := kafka.NewPublisher(client)
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	return &kafkaBroker{Publisher: pub, client: client, opts: opts, d: d}, nil
+}
+
+// Source creates a client of its own for the consumer group.
+func (b *kafkaBroker) Source(topic, group string) (pubsub.Source, error) {
+	return kafka.NewSource(group, []string{topic},
+		kafka.WithClientOptions(b.opts...),
+		kafka.WithLogger(b.d.Logger))
+}
+
+func (b *kafkaBroker) Close(ctx context.Context) error {
+	err := b.Publisher.Close(ctx)
+	b.client.Close()
+	return err
+}
+
+// Subscribe returns the runner that consumes topic in the consumer group
+// with h. Brokers deliver at least once, so h must be idempotent. A message
+// that fails pubsub.max_delivery_attempts times goes to "<topic>.dlq".
+func (d *Dependencies) Subscribe(topic, group string, h pubsub.Handler, opts ...pubsub.Option) (func(context.Context) error, error) {
+	src, err := d.Broker.Source(topic, group)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := pubsub.NewSubscriber(src, h, append([]pubsub.Option{
+		pubsub.WithLogger(d.Logger),
+		pubsub.WithMaxDeliveryAttempts(d.Config.PubSub.MaxDeliveryAttempts),
+		pubsub.WithDeadLetter(pubsub.DeadLetterTo(d.Broker, topic+".dlq")),
+	}, opts...)...)
+	if err != nil {
+		return nil, err
+	}
+	return sub.Run, nil
+}

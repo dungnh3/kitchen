@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +21,6 @@ import (
 type scriptAsker struct {
 	answers map[string]any
 	asked   []string
-	notes   []string
 }
 
 func (s *scriptAsker) answer(q question) (any, error) {
@@ -87,22 +87,8 @@ func (s *scriptAsker) chooseMany(_ context.Context, q question, v *[]string) err
 	return nil
 }
 
-func (s *scriptAsker) confirm(_ context.Context, q question, v *bool) error {
-	a, err := s.answer(q)
-	if err != nil {
-		return err
-	}
-	*v = a.(bool)
-	return nil
-}
-
-func (s *scriptAsker) note(msg string) { s.notes = append(s.notes, msg) }
-
 func TestAskService(t *testing.T) {
-	base := map[string]any{
-		"module": "github.com/acme/orders", "name": nil, "location": nil, "dir": nil, "description": nil,
-		"db": nil, "with": []string{},
-	}
+	base := map[string]any{"module": "github.com/acme/orders", "db": nil, "with": []string{}}
 	with := func(kv ...any) map[string]any {
 		m := map[string]any{}
 		for k, v := range base {
@@ -113,7 +99,7 @@ func TestAskService(t *testing.T) {
 		}
 		return m
 	}
-	allAsked := []string{"module", "name", "location", "dir", "description", "db", "with"}
+	allAsked := []string{"module", "db", "with"}
 	tests := []struct {
 		name      string
 		flags     []string
@@ -126,24 +112,31 @@ func TestAskService(t *testing.T) {
 		{
 			name: "defaults", answers: base, wantAsked: allAsked,
 			check: func(t *testing.T, p serviceParams) {
-				if p.Name != "orders" || p.Dir != "orders" || p.DB != dbPostgres || p.Description != "" {
+				if p.Name != "orders" || p.Dir != "orders" || p.DB != dbPostgres || len(p.With) != 0 {
 					t.Errorf("params = %+v", p)
 				}
 			},
 		},
 		{
-			name: "flags skip their questions", flags: []string{"-db", "mysql", "-name", "shop"},
-			answers:   base,
-			wantAsked: []string{"module", "location", "dir", "description", "with"},
+			name: "flags skip their questions", flags: []string{"-db", "mysql", "-with", "redis"},
+			answers: base, wantAsked: []string{"module"},
 			check: func(t *testing.T, p serviceParams) {
-				if p.DB != dbMySQL || p.Name != "shop" {
+				if p.DB != dbMySQL || !slices.Equal(p.With, []string{withRedis}) {
+					t.Errorf("params = %+v", p)
+				}
+			},
+		},
+		{
+			name: "-dir keeps its value", flags: []string{"-dir", "svc"}, answers: base, wantAsked: allAsked,
+			check: func(t *testing.T, p serviceParams) {
+				if p.Dir != "svc" || p.Name != "orders" {
 					t.Errorf("params = %+v", p)
 				}
 			},
 		},
 		{
 			name: "pubsub asks for the broker", answers: with("with", []string{withPubSub}, "pubsub", brokerKafka),
-			wantAsked: []string{"module", "name", "location", "dir", "description", "db", "with", "pubsub"},
+			wantAsked: []string{"module", "db", "with", "pubsub"},
 			check: func(t *testing.T, p serviceParams) {
 				if p.Broker != brokerKafka {
 					t.Errorf("broker = %q", p.Broker)
@@ -151,57 +144,18 @@ func TestAskService(t *testing.T) {
 			},
 		},
 		{
-			name: "lease adds redis", answers: with("with", []string{withLease}),
-			wantAsked: allAsked,
-			check: func(t *testing.T, p serviceParams) {
-				if !slices.Contains(p.With, withRedis) {
-					t.Errorf("with = %v, want redis", p.With)
-				}
-			},
-		},
-		{
-			name: "the current directory skips the directory name", answers: with("location", locationHere),
-			wantAsked: []string{"module", "name", "location", "description", "db", "with"},
-			check: func(t *testing.T, p serviceParams) {
-				if p.Dir != "." {
-					t.Errorf("dir = %q, want .", p.Dir)
-				}
-			},
-		},
-		{
-			name: "a description is kept", answers: with("description", "Orders."), wantAsked: allAsked,
-			check: func(t *testing.T, p serviceParams) {
-				if p.Description != "Orders." {
-					t.Errorf("description = %q", p.Description)
-				}
-			},
-		},
-		{
-			name: "none means no features", answers: with("with", []string{withNone}), wantAsked: allAsked,
-			check: func(t *testing.T, p serviceParams) {
-				if len(p.With) != 0 {
-					t.Errorf("with = %v, want none", p.With)
-				}
-			},
-		},
-		{name: "none stands alone", answers: with("with", []string{withNone, withRedis}), wantErr: `"None" cannot be combined`},
-		{
-			name: "the current directory must be empty", answers: with("location", locationHere),
+			name: "the module's directory must be free", answers: base,
 			setup: func(t *testing.T) {
-				if err := os.WriteFile("go.mod", []byte("module x\n"), 0o600); err != nil {
+				if err := scaffold.Write("orders", scaffold.Files{"a": []byte("x")}); err != nil {
 					t.Fatal(err)
 				}
 			},
-			wantErr: "it has go.mod",
+			wantErr: "not empty",
 		},
-		{name: "unknown location", answers: with("location", "elsewhere"), wantErr: "not offered"},
-		{name: "outbox is not offered with mysql", answers: with("db", dbMySQL, "with", []string{withPubSub, withOutbox}), wantErr: "not offered"},
 		{name: "jobs is not offered without a database", answers: with("db", dbNone, "with", []string{withJobs}), wantErr: "not offered"},
-		{name: "outbox needs pubsub", answers: with("with", []string{withOutbox}), wantErr: "outbox needs pubsub"},
-		{name: "webhooks needs jobs", answers: with("with", []string{withWebhooks}), wantErr: "webhooks needs jobs"},
+		{name: "removed features are not offered", answers: with("with", []string{"outbox"}), wantErr: "not offered"},
 		{name: "bad module", answers: with("module", "not a module"), wantErr: "-module"},
-		{name: "bad name", answers: with("name", "Orders"), wantErr: "lower-case"},
-		{name: "two-line description", answers: with("description", "a\nb"), wantErr: "one line"},
+		{name: "the module names the service", answers: with("module", "github.com/acme/Orders"), wantErr: "lower-case"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -260,7 +214,7 @@ func TestValidateDir(t *testing.T) {
 		{dir + "/empty-later", nil, ""},
 		{full, scaffold.ErrNotEmpty, "not empty"},
 		{filepath.Join(full, "a"), nil, "is a file"},
-		{" ", nil, "must not be empty"},
+		{" ", nil, "spaces at its start or end"},
 		{gitOnly, nil, ""},
 		{filepath.Join(dir, "new") + " ", nil, "spaces at its start or end"},
 		{" " + filepath.Join(dir, "new"), nil, "spaces at its start or end"},
@@ -276,52 +230,19 @@ func TestValidateDir(t *testing.T) {
 	}
 }
 
-// TestNewInteractive runs the commands with scripted answers: the last
-// question decides whether anything is written.
+// TestNewInteractive: the answers alone are enough to write the project,
+// with no confirmation question.
 func TestNewInteractive(t *testing.T) {
-	svc := map[string]any{"module": "github.com/acme/orders", "name": nil, "location": nil, "dir": nil, "description": nil, "with": []string{}}
-	tests := []struct {
-		name     string
-		args     []string
-		answers  map[string]any
-		confirm  any
-		wantErr  error
-		wantFile bool
-	}{
-		{"service declined", []string{"new", "service", "-db", "none"}, svc, false, errCanceled, false},
-		{"service dry run does not confirm", []string{"new", "service", "-dry-run", "-db", "none"}, svc, nil, nil, false},
+	t.Chdir(t.TempDir())
+	a := &scriptAsker{answers: map[string]any{"module": "github.com/acme/orders", "db": dbNone, "with": []string{}}}
+	gen := func(context.Context, string, []string, []string, io.Writer, io.Writer) error { return nil }
+	var out bytes.Buffer
+	if err := newService(t.Context(), nil, a, gen, &out, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Chdir(t.TempDir())
-			answers := map[string]any{}
-			for k, v := range tt.answers {
-				answers[k] = v
-			}
-			if tt.confirm != nil {
-				answers["confirm"] = tt.confirm
-			}
-			a := &scriptAsker{answers: answers}
-			var out bytes.Buffer
-			err := newService(t.Context(), tt.args[2:], a, &out, &out)
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("err = %v, want %v\n%s", err, tt.wantErr, out.String())
-			}
-			_, statErr := os.Stat(filepath.Join(path0(tt.answers, tt.args), "go.mod"))
-			if got := statErr == nil; got != tt.wantFile {
-				t.Errorf("go.mod written = %v, want %v (asked %v)", got, tt.wantFile, a.asked)
-			}
-		})
+	if _, err := os.Stat(filepath.Join("orders", "go.mod")); err != nil {
+		t.Errorf("go.mod not written (asked %v): %v", a.asked, err)
 	}
-}
-
-// path0 is the directory a test case writes to: the last element of the
-// module, from the answers or from -module.
-func path0(answers map[string]any, args []string) string {
-	if m, ok := answers["module"].(string); ok {
-		return filepath.Base(m)
-	}
-	return filepath.Base(args[slices.Index(args, "-module")+1])
 }
 
 // TestTrimmedValidator: the validator sees the answer without the spaces

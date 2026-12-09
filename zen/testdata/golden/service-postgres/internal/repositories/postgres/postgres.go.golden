@@ -1,4 +1,4 @@
-// Package postgres implements repositories.Repository on PostgreSQL through gorm.
+// Package postgres implements repositories.Repository with gorm.
 package postgres
 
 import (
@@ -10,20 +10,16 @@ import (
 	"github.com/acme/orders/internal/repositories"
 )
 
-// Queries implements repositories.Repository. Add the queries of the
-// service as methods, with their models in internal/models.
 type Queries struct {
 	db *gorm.DB
 }
 
 var _ repositories.Repository = (*Queries)(nil)
 
-// New returns the repository on db.
 func New(db *gorm.DB) *Queries {
 	return &Queries{db: db}
 }
 
-// Ping implements repositories.Repository.
 func (q *Queries) Ping(ctx context.Context) error {
 	sqlDB, err := q.db.DB()
 	if err != nil {
@@ -32,8 +28,6 @@ func (q *Queries) Ping(ctx context.Context) error {
 	return pgxgorm.MapError(sqlDB.PingContext(ctx))
 }
 
-// Transaction implements repositories.Repository. Inside fn, every query
-// runs in the transaction on the primary.
 func (q *Queries) Transaction(ctx context.Context, fn func(repositories.Repository) error) error {
 	return q.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return fn(q.withTx(tx))
@@ -46,17 +40,14 @@ func (q *Queries) withTx(tx *gorm.DB) *Queries {
 	return &c
 }
 
-// ReadDB is the handle of reads: outside a transaction they go to a
-// replica, which may lag behind the primary.
+// ReadDB reads from a replica outside a transaction; replicas may lag.
 func (q *Queries) ReadDB(ctx context.Context) *gorm.DB { return q.db.WithContext(ctx) }
 
-// WriteDB is the handle of writes, and of reads that must see the latest
-// writes: it always uses the primary.
+// WriteDB always uses the primary.
 func (q *Queries) WriteDB(ctx context.Context) *gorm.DB {
 	return pgxgorm.Primary(q.db.WithContext(ctx))
 }
 
-// ApplySorts adds the ORDER BY terms to db.
 func ApplySorts(db *gorm.DB, sorts ...repositories.Sort) *gorm.DB {
 	for _, s := range sorts {
 		if s.Field == "" {

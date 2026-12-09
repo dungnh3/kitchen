@@ -1,0 +1,29 @@
+package middleware
+
+import (
+	"context"
+	"slices"
+
+	"google.golang.org/grpc"
+
+	xerr "github.com/acme/orders/internal/errors"
+)
+
+// Blocked answers xerr.ErrMethodDisabled for methods. It runs after
+// authentication, so an anonymous caller still gets UNAUTHENTICATED.
+func Blocked(methods []string) (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
+	blocked := func(method string) bool { return slices.Contains(methods, method) }
+	unary := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if blocked(info.FullMethod) {
+			return nil, xerr.ErrMethodDisabled
+		}
+		return handler(ctx, req)
+	}
+	stream := func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if blocked(info.FullMethod) {
+			return xerr.ErrMethodDisabled
+		}
+		return handler(srv, ss)
+	}
+	return unary, stream
+}

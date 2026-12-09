@@ -1,0 +1,59 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/dungnh3/kitchen/pgx"
+	pgxgorm "github.com/dungnh3/kitchen/pgx/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/catalog/config"
+	"github.com/acme/catalog/internal/repositories/postgres"
+)
+
+func (d *Dependencies) openPostgres(ctx context.Context) error {
+	primary, err := d.openPool(ctx, d.Config.Postgres)
+	if err != nil {
+		return fmt.Errorf("postgres: %w", err)
+	}
+	d.onClose(func(context.Context) error { primary.Close(); return nil })
+	replicas := make([]*pgxpool.Pool, 0, len(d.Config.Replicas))
+	for i, r := range d.Config.Replicas {
+		pool, err := d.openPool(ctx, r)
+		if err != nil {
+			return fmt.Errorf("postgres replica %d: %w", i, err)
+		}
+		d.onClose(func(context.Context) error { pool.Close(); return nil })
+		replicas = append(replicas, pool)
+	}
+	if d.DB, err = pgxgorm.Open(primary, pgxgorm.Options{Replicas: replicas}); err != nil {
+		return fmt.Errorf("postgres: %w", err)
+	}
+	d.onClose(func(context.Context) error { return pgxgorm.Close(d.DB) })
+	d.Repository = postgres.New(d.DB)
+	return nil
+}
+
+func (d *Dependencies) openPool(ctx context.Context, c config.Postgres) (*pgxpool.Pool, error) {
+	if c.Host == "" {
+		return nil, errors.New("host is required")
+	}
+	return pgx.Open(ctx, pgx.Config{
+		Host:             c.Host,
+		Port:             c.Port,
+		User:             c.Username,
+		Password:         c.Password,
+		Database:         c.Database,
+		SSLMode:          c.SSLMode,
+		MaxConns:         c.MaxConns,
+		StatementTimeout: c.StatementTimeout,
+		ApplicationName:  Name,
+		RuntimeParams:    map[string]string{"timezone": "UTC"},
+	},
+		pgx.WithLogger(d.Logger),
+		pgx.WithTracerProvider(d.Telemetry.TracerProvider()),
+		pgx.WithMeterProvider(d.Telemetry.MeterProvider()),
+	)
+}

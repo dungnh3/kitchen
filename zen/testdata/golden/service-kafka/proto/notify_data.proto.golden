@@ -1,5 +1,3 @@
 syntax = "proto3";
 
 package notify.v1;
-
-// The resources of notify, shared by the messages of both services.

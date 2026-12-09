@@ -1,14 +1,6 @@
-// Package config loads the configuration of mailer.
-//
-// The defaults are in default.yaml, embedded in the binary. Every key can be
-// overridden by an environment variable: the key in upper case with "__"
-// between the levels, for example SERVER__GRPC__PORT or POSTGRES__PASSWORD.
-// Lists are comma-separated (RATE_LIMIT__WHITELIST=ip:10.0.0.0/8,user:qa);
-// REPLICAS is a JSON array of objects with the keys of postgres.
-//
-// Logging is configured separately by LOG_LEVEL, LOG_FORMAT, LOG_SCHEMA and
-// LOG_OUTPUT, and telemetry by the standard OTEL_* variables
-// (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SDK_DISABLED, ...).
+// Package config loads default.yaml, overridden by environment variables
+// named after the key in upper case with "__" between levels
+// (SERVER__GRPC__PORT). A key missing from default.yaml is ignored.
 package config
 
 import (
@@ -31,63 +23,44 @@ import (
 //go:embed default.yaml
 var defaultConfig []byte
 
-// EnvProduction is the environment of production deployments. Unsafe
-// settings such as auth.disabled are refused there.
 const EnvProduction = "production"
 
-// Config is the configuration of the service.
 type Config struct {
-	// Environment names the deployment: local, dev, staging, production.
-	Environment string `mapstructure:"environment"`
-	// ReflectionEnabled registers gRPC server reflection (for grpcurl).
-	ReflectionEnabled bool `mapstructure:"reflection_enabled"`
+	Environment       string   `mapstructure:"environment"`
+	ReflectionEnabled bool     `mapstructure:"reflection_enabled"`
+	BlockedMethods    []string `mapstructure:"blocked_methods"`
 
-	Server Server `mapstructure:"server"`
-	Admin  Admin  `mapstructure:"admin"`
-
-	Postgres Postgres `mapstructure:"postgres"`
-	// Replicas are read-only copies of Postgres: reads outside a transaction
-	// go to one of them, everything else to Postgres.
-	Replicas []Postgres `mapstructure:"replicas"`
-
+	Server    Server    `mapstructure:"server"`
+	Admin     Admin     `mapstructure:"admin"`
 	Auth      Auth      `mapstructure:"auth"`
 	RateLimit RateLimit `mapstructure:"rate_limit"`
-	Workers   Workers   `mapstructure:"workers"`
+
+	Postgres Postgres   `mapstructure:"postgres"`
+	Replicas []Postgres `mapstructure:"replicas"`
+	Jobs     Jobs       `mapstructure:"jobs"`
 }
 
-// Server configures the gRPC and REST listeners.
 type Server struct {
-	GRPC Listen `mapstructure:"grpc"`
-	HTTP Listen `mapstructure:"http"`
-	// ShutdownDelay keeps serving after the server is marked not ready, so
-	// load balancers stop routing to it first. It is part of ShutdownTimeout.
+	GRPC            Listen        `mapstructure:"grpc"`
+	HTTP            Listen        `mapstructure:"http"`
 	ShutdownDelay   time.Duration `mapstructure:"shutdown_delay"`
 	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
-	// TrustedProxies lists the CIDRs of every proxy hop in front of the
-	// service (load balancer, ingress); it decides the client IP used by
-	// rate limits. Empty trusts no X-Forwarded-For header.
-	TrustedProxies []string `mapstructure:"trusted_proxies"`
-	// ErrorDomain is the ErrorInfo.domain of API errors (AIP-193).
-	ErrorDomain string `mapstructure:"error_domain"`
+	TrustedProxies  []string      `mapstructure:"trusted_proxies"`
+	ErrorDomain     string        `mapstructure:"error_domain"`
 }
 
-// Listen is a listening address.
 type Listen struct {
 	Host string `mapstructure:"host"`
 	Port int    `mapstructure:"port"`
 }
 
-// Addr returns host:port.
 func (l Listen) Addr() string { return net.JoinHostPort(l.Host, strconv.Itoa(l.Port)) }
 
-// Admin configures the private admin port: /livez, /readyz with details,
-// /version, /metrics and /debug/pprof/. Never expose it publicly.
 type Admin struct {
-	// Port 0 turns the admin port off.
 	Port int `mapstructure:"port"`
 }
 
-// Addr returns the admin address, or "" when the admin port is off.
+// Addr returns "" when the admin port is off.
 func (a Admin) Addr() string {
 	if a.Port == 0 {
 		return ""
@@ -95,79 +68,37 @@ func (a Admin) Addr() string {
 	return net.JoinHostPort("", strconv.Itoa(a.Port))
 }
 
-// Postgres configures a PostgreSQL server (see
-// github.com/dungnh3/kitchen/pgx).
-type Postgres struct {
-	Host     string `mapstructure:"host"`
-	Port     int    `mapstructure:"port"`
-	Database string `mapstructure:"database"`
-	Username string `mapstructure:"username"`
-	Password string `mapstructure:"password"`
-	// SSLMode is a libpq sslmode. It defaults to require; disable is only
-	// for a local database.
-	SSLMode string `mapstructure:"sslmode"`
-	// MaxConns bounds the pool; 0 means max(4, number of CPUs).
-	MaxConns int32 `mapstructure:"max_conns"`
-	// StatementTimeout cancels queries that run longer; 0 keeps the server
-	// default.
-	StatementTimeout time.Duration `mapstructure:"statement_timeout"`
-}
-
-// Auth configures bearer-token authentication. Every method, except the
-// health service, needs an opaque token that the authorization server's
-// RFC 7662 introspection endpoint reports active for Audience.
 type Auth struct {
-	// Disabled turns authentication off for local runs. It is refused when
-	// environment is production.
-	Disabled bool `mapstructure:"disabled"`
-	// IntrospectionURL is the introspection endpoint, for example
-	// https://idp.example.com/oauth2/introspect.
+	Disabled         bool   `mapstructure:"disabled"`
+	MockUsers        bool   `mapstructure:"mock_users"`
 	IntrospectionURL string `mapstructure:"introspection_url"`
-	// ClientID and ClientSecret authenticate this service to the endpoint
-	// (HTTP Basic).
-	ClientID     string `mapstructure:"client_id"`
-	ClientSecret string `mapstructure:"client_secret"`
-	// Issuer, when set, must equal the iss of every introspection response.
-	Issuer   string `mapstructure:"issuer"`
-	Audience string `mapstructure:"audience"`
+	ClientID         string `mapstructure:"client_id"`
+	ClientSecret     string `mapstructure:"client_secret"`
+	Issuer           string `mapstructure:"issuer"`
+	Audience         string `mapstructure:"audience"`
 }
 
-// RateLimit configures the per-caller rate limits. The limits themselves
-// are in internal/middleware/ratelimit.go.
 type RateLimit struct {
-	Enabled bool `mapstructure:"enabled"`
-	// DryRun counts and logs but never rejects.
-	DryRun bool `mapstructure:"dry_run"`
-	// Whitelist lists identities that are never limited: user:<id>,
-	// ip:<address> or ip:<CIDR>.
+	Enabled   bool     `mapstructure:"enabled"`
+	DryRun    bool     `mapstructure:"dry_run"`
 	Whitelist []string `mapstructure:"whitelist"`
 }
 
-// Workers configures the background work of the worker.
-type Workers struct {
-	Jobs     Jobs     `mapstructure:"jobs"`
-	Webhooks Webhooks `mapstructure:"webhooks"`
+type Postgres struct {
+	Host             string        `mapstructure:"host"`
+	Port             int           `mapstructure:"port"`
+	Database         string        `mapstructure:"database"`
+	Username         string        `mapstructure:"username"`
+	Password         string        `mapstructure:"password"`
+	SSLMode          string        `mapstructure:"sslmode"`
+	MaxConns         int32         `mapstructure:"max_conns"`
+	StatementTimeout time.Duration `mapstructure:"statement_timeout"`
 }
 
-// Jobs configures the background tasks (see github.com/dungnh3/kitchen/jobs).
 type Jobs struct {
-	// Workers is the number of tasks run at once.
 	Workers int `mapstructure:"workers"`
 }
 
-// Webhooks configures the webhooks the worker sends (see
-// github.com/dungnh3/kitchen/webhook/delivery).
-type Webhooks struct {
-	// Workers is the number of deliveries sent at once.
-	Workers int `mapstructure:"workers"`
-	// Timeout bounds one delivery attempt.
-	Timeout time.Duration `mapstructure:"timeout"`
-	// AllowHTTP accepts http:// endpoint URLs, for local development. It is
-	// refused when environment is production.
-	AllowHTTP bool `mapstructure:"allow_http"`
-}
-
-// Load reads default.yaml and the environment, and validates the result.
 func Load() (*Config, error) {
 	v := viper.New()
 	v.SetConfigType("yaml")
@@ -193,7 +124,7 @@ func Load() (*Config, error) {
 }
 
 // jsonToSlice decodes an environment variable holding a JSON array of
-// objects, such as REPLICAS, into a list of structs.
+// objects, such as REPLICAS.
 func jsonToSlice(from, to reflect.Type, data any) (any, error) {
 	s, ok := data.(string)
 	if !ok || from.Kind() != reflect.String || to.Kind() != reflect.Slice || to.Elem().Kind() != reflect.Struct {
@@ -209,7 +140,6 @@ func jsonToSlice(from, to reflect.Type, data any) (any, error) {
 	return out, nil
 }
 
-// Validate reports the invalid settings.
 func (c *Config) Validate() error {
 	var errs []error
 	for name, l := range map[string]Listen{"server.grpc": c.Server.GRPC, "server.http": c.Server.HTTP} {
@@ -223,21 +153,17 @@ func (c *Config) Validate() error {
 	if c.Server.ShutdownDelay < 0 || c.Server.ShutdownTimeout <= 0 || c.Server.ShutdownDelay >= c.Server.ShutdownTimeout {
 		errs = append(errs, errors.New("server.shutdown_delay and server.shutdown_timeout: want 0 <= delay < timeout"))
 	}
+	for _, m := range c.BlockedMethods {
+		if !strings.HasPrefix(m, "/") || strings.Count(m, "/") != 2 {
+			errs = append(errs, fmt.Errorf("blocked_methods: %q is not a gRPC full method name (/package.Service/Method)", m))
+		}
+	}
 	errs = append(errs, c.Postgres.validate("postgres"))
 	for i, r := range c.Replicas {
 		errs = append(errs, r.validate(fmt.Sprintf("replicas[%d]", i)))
 	}
-	if c.Workers.Jobs.Workers < 1 {
-		errs = append(errs, errors.New("workers.jobs.workers must be at least 1"))
-	}
-	if c.Workers.Webhooks.Workers < 1 {
-		errs = append(errs, errors.New("workers.webhooks.workers must be at least 1"))
-	}
-	if c.Workers.Webhooks.Timeout <= 0 {
-		errs = append(errs, errors.New("workers.webhooks.timeout must be positive"))
-	}
-	if c.Workers.Webhooks.AllowHTTP && c.Environment == EnvProduction {
-		errs = append(errs, errors.New("workers.webhooks.allow_http is not allowed when environment is production"))
+	if c.Jobs.Workers < 1 {
+		errs = append(errs, errors.New("jobs.workers must be at least 1"))
 	}
 	return errors.Join(errs...)
 }
@@ -248,7 +174,7 @@ func (p Postgres) validate(key string) error {
 		errs = append(errs, fmt.Errorf("%s.host, %s.database and %s.username are required", key, key, key))
 	}
 	if p.SSLMode == "" {
-		errs = append(errs, fmt.Errorf("%s.sslmode is required (require, verify-full, ...; disable only for a local database)", key))
+		errs = append(errs, fmt.Errorf("%s.sslmode is required (disable only for a local database)", key))
 	}
 	if p.MaxConns < 0 || p.StatementTimeout < 0 {
 		errs = append(errs, fmt.Errorf("%s.max_conns and %s.statement_timeout must not be negative", key, key))
@@ -256,14 +182,17 @@ func (p Postgres) validate(key string) error {
 	return errors.Join(errs...)
 }
 
-// ValidateAuth reports the invalid auth settings. serve calls it; the
-// worker does not authenticate, so it does not need them.
+// ValidateAuth is checked by the server only; the worker does not
+// authenticate.
 func (c *Config) ValidateAuth() error {
 	a := c.Auth
+	if c.Environment == EnvProduction && (a.Disabled || a.MockUsers) {
+		return errors.New("auth.disabled and auth.mock_users are not allowed when environment is production")
+	}
+	if a.MockUsers && !a.Disabled {
+		return errors.New("auth.mock_users needs auth.disabled=true: mock users never bypass real authentication")
+	}
 	if a.Disabled {
-		if c.Environment == EnvProduction {
-			return errors.New("auth.disabled is not allowed when environment is production")
-		}
 		return nil
 	}
 	var errs []error
@@ -273,7 +202,7 @@ func (c *Config) ValidateAuth() error {
 		errs = append(errs, fmt.Errorf("auth.introspection_url: want an https URL (http only for localhost), got %q", a.IntrospectionURL))
 	}
 	if a.ClientID == "" || a.ClientSecret == "" {
-		errs = append(errs, errors.New("auth.client_id and auth.client_secret are required: the introspection endpoint authenticates this service"))
+		errs = append(errs, errors.New("auth.client_id and auth.client_secret are required"))
 	}
 	if a.Audience == "" {
 		errs = append(errs, errors.New("auth.audience is required: it stops tokens issued for other services from being accepted"))
@@ -281,7 +210,6 @@ func (c *Config) ValidateAuth() error {
 	return errors.Join(errs...)
 }
 
-// secureURL reports whether s is an https URL, or an http URL of localhost.
 func secureURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))

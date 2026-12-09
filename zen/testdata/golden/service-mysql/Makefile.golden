@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 IMAGE   ?= shop
 
-# The local database of compose.yaml ("make init-db").
+# The local database of "make init-db".
 DB_HOST     ?= 127.0.0.1
 DB_PORT     ?= 3306
 DB_USER     ?= shop
@@ -23,8 +23,9 @@ MOCKERY       := go run github.com/vektra/mockery/v2@v2.53.8
 GOOSE         := go run github.com/pressly/goose/v3/cmd/goose@v3.30.2
 REDOCLY       ?= redocly
 
-# Local runs: no auth, readable logs and the dependencies of compose.yaml.
-LOCAL_ENV := AUTH__DISABLED=true LOG_FORMAT=text
+# Local runs: no auth (the caller is the X-Mock-User-Id header, if any),
+# readable logs and the dependencies of "make init-db".
+LOCAL_ENV := AUTH__DISABLED=true AUTH__MOCK_USERS=true LOG_FORMAT=text
 LOCAL_ENV += MYSQL__HOST=$(DB_HOST) MYSQL__PORT=$(DB_PORT) MYSQL__USERNAME=$(DB_USER) \
 	MYSQL__PASSWORD=$(DB_PASSWORD) MYSQL__DATABASE=$(DB_NAME) MYSQL__TLS_MODE=$(DB_TLS)
 LOCAL_ENV += REDIS__ADDRESS=localhost:6379 REDIS__TLS=false
@@ -45,14 +46,24 @@ swagger_gen:
 	done
 .PHONY: swagger_gen
 
-# Start the local dependencies of compose.yaml.
-init-db:
-	docker compose up -d --wait
+# Start the local dependencies in Docker. They start empty every time.
+init-db: down
+	docker run -d --name $(IMAGE)-mysql -p $(DB_PORT):3306 -e MYSQL_ROOT_PASSWORD=root \
+		-e MYSQL_USER=$(DB_USER) -e MYSQL_PASSWORD=$(DB_PASSWORD) -e MYSQL_DATABASE=$(DB_NAME) \
+		mysql:8.4 >/dev/null
+	@$(call wait,mysql,docker exec $(IMAGE)-mysql mysqladmin ping -h 127.0.0.1 -u$(DB_USER) -p$(DB_PASSWORD))
+	docker run -d --name $(IMAGE)-redis -p 6379:6379 redis:8.6-alpine >/dev/null
+	@$(call wait,redis,docker exec $(IMAGE)-redis redis-cli ping)
 
-# Stop the local dependencies.
+# Stop and remove the local dependencies.
 down:
-	docker compose down
+	@docker rm -f $(IMAGE)-mysql $(IMAGE)-redis >/dev/null 2>&1 || true
 .PHONY: init-db down
+
+# wait,name,command: run command every second until it succeeds, for 60s.
+define wait
+echo "waiting for $(1)..."; for i in $$(seq 60); do $(2) >/dev/null 2>&1 && exit 0; sleep 1; done; echo "$(1) did not start" >&2; exit 1
+endef
 
 # Apply the pending migrations, roll back the last one, or print their state.
 # Point DB_* at another database to migrate it.
@@ -85,14 +96,14 @@ tools:
 .PHONY: tools
 
 run:
-	$(LOCAL_ENV) go run ./cmd/server serve
+	$(LOCAL_ENV) go run ./cmd/server
 
 run-worker:
-	$(LOCAL_ENV) go run ./cmd/server worker
+	$(LOCAL_ENV) go run ./cmd/worker
 .PHONY: run run-worker
 
 build:
-	go build -ldflags="-X main.version=$(VERSION)" -o bin/server ./cmd/server
+	go build -ldflags="-X main.version=$(VERSION)" -o bin/ ./cmd/...
 
 test:
 	go test -race -count=1 ./...

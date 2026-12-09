@@ -1,6 +1,5 @@
-// Package middleware builds the authentication and rate limits that the
-// server applies to every method. Recovery, tracing, logging, request
-// validation (protovalidate) and error mapping come from kitchen server.
+// Package middleware builds the authentication, rate limits and blocked
+// methods; the rest comes from kitchen server.
 package middleware
 
 import (
@@ -8,27 +7,23 @@ import (
 
 	"github.com/dungnh3/kitchen/auth"
 	"github.com/dungnh3/kitchen/errs"
-	"github.com/dungnh3/kitchen/log"
+	"github.com/dungnh3/kitchen/server"
 
-	"github.com/acme/catalog/config"
-	"github.com/acme/catalog/internal/must"
+	"github.com/acme/catalog/internal/bootstrap"
 )
 
-// PublicMethods skip authentication and rate limits: the gRPC health
-// service, used by load balancers and Kubernetes probes. The HTTP probes
-// /livez and /readyz are always public.
+// PublicMethods skip authentication and rate limits.
 func PublicMethods() []string { return []string{"/grpc.health.v1.Health/"} }
 
-// Auth returns the authenticator: every method except PublicMethods needs
-// an opaque bearer token that the RFC 7662 introspection endpoint reports
-// active for cfg.Audience. Answers are cached and shared by the instances
-// through Redis for at most 30s, so a revoked token stops working
-// within that time. close releases the cache.
-//
-// With cfg.Disabled (refused in production by config.Validate) it returns
-// a nil authenticator: every caller is anonymous.
-func Auth(cfg config.Auth, deps *must.Dependencies, errh *errs.Handler, logger *log.Logger) (authn *auth.Authenticator, closeFn func(), err error) {
-	if cfg.Disabled {
+// Auth requires an RFC 7662 bearer token on every method except
+// PublicMethods. It returns nil when auth.disabled, or the mock-user
+// authenticator with auth.mock_users too.
+func Auth(deps *bootstrap.Dependencies, errh *errs.Handler) (authn server.Authenticator, closeFn func(), err error) {
+	cfg := deps.Config.Auth
+	switch {
+	case cfg.Disabled && cfg.MockUsers:
+		return mockUsers{}, func() {}, nil
+	case cfg.Disabled:
 		return nil, func() {}, nil
 	}
 	in, err := auth.NewIntrospection(auth.IntrospectionConfig{
@@ -41,23 +36,23 @@ func Auth(cfg config.Auth, deps *must.Dependencies, errh *errs.Handler, logger *
 		}),
 		Redis:    deps.Redis,
 		CacheKey: []byte(cfg.CacheKey),
-		Prefix:   must.Name + ":introspection:",
-		Logger:   logger,
+		Prefix:   bootstrap.Name + ":introspection:",
+		Logger:   deps.Logger,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("auth: %w", err)
 	}
-	authn, err = auth.New(auth.Config{
+	a, err := auth.New(auth.Config{
 		Opaque:        in,
 		Audience:      cfg.Audience,
 		Public:        PublicMethods(),
 		WriteError:    errh.WriteHTTP,
-		Logger:        logger,
+		Logger:        deps.Logger,
 		MeterProvider: deps.Telemetry.MeterProvider(),
 	})
 	if err != nil {
 		in.Close()
 		return nil, nil, fmt.Errorf("auth: %w", err)
 	}
-	return authn, in.Close, nil
+	return a, in.Close, nil
 }

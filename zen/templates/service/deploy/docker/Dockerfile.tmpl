@@ -17,10 +17,11 @@ COPY . .
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/server
+    go build -ldflags="-s -w -X main.version=${VERSION}" -o /out/ ./cmd/...
 
 FROM {% .RuntimeImage %}
-COPY --from=build /out/server /server
+COPY --from=build /out/server{% if .Worker %} /out/worker{% end %} /
 USER nonroot:nonroot
 EXPOSE 8080 10000
-ENTRYPOINT ["/server"]
+{% if .Worker %}# The worker runs the same image with the command /worker.
+{% end %}ENTRYPOINT ["/server"]

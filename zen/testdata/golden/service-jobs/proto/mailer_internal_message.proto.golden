@@ -1,9 +1,3 @@
 syntax = "proto3";
 
 package mailer.v1;
-
-// The requests and responses of InternalMailerService.
-
-message InternalGreetingsRequest {}
-
-message InternalGreetingsResponse {}

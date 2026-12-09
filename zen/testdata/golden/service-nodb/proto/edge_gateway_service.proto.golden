@@ -1,0 +1,5 @@
+syntax = "proto3";
+
+package edge_gateway.v1;
+
+service EdgeGatewayService {}

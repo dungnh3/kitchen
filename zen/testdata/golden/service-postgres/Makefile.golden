@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 IMAGE   ?= orders
 
-# The local database of compose.yaml ("make init-db").
+# The local database of "make init-db".
 DB_HOST     ?= 127.0.0.1
 DB_PORT     ?= 5432
 DB_USER     ?= orders
@@ -23,8 +23,9 @@ MOCKERY       := go run github.com/vektra/mockery/v2@v2.53.8
 GOOSE         := go run github.com/pressly/goose/v3/cmd/goose@v3.30.2
 REDOCLY       ?= redocly
 
-# Local runs: no auth, readable logs and the dependencies of compose.yaml.
-LOCAL_ENV := AUTH__DISABLED=true LOG_FORMAT=text
+# Local runs: no auth (the caller is the X-Mock-User-Id header, if any),
+# readable logs and the dependencies of "make init-db".
+LOCAL_ENV := AUTH__DISABLED=true AUTH__MOCK_USERS=true LOG_FORMAT=text
 LOCAL_ENV += POSTGRES__HOST=$(DB_HOST) POSTGRES__PORT=$(DB_PORT) POSTGRES__USERNAME=$(DB_USER) \
 	POSTGRES__PASSWORD=$(DB_PASSWORD) POSTGRES__DATABASE=$(DB_NAME) POSTGRES__SSLMODE=$(DB_SSL)
 
@@ -44,14 +45,22 @@ swagger_gen:
 	done
 .PHONY: swagger_gen
 
-# Start the local dependencies of compose.yaml.
-init-db:
-	docker compose up -d --wait
+# Start the local dependencies in Docker. They start empty every time.
+init-db: down
+	docker run -d --name $(IMAGE)-postgres -p $(DB_PORT):5432 \
+		-e POSTGRES_USER=$(DB_USER) -e POSTGRES_PASSWORD=$(DB_PASSWORD) -e POSTGRES_DB=$(DB_NAME) \
+		postgres:18-alpine >/dev/null
+	@$(call wait,postgres,docker exec $(IMAGE)-postgres pg_isready -h 127.0.0.1 -U $(DB_USER))
 
-# Stop the local dependencies.
+# Stop and remove the local dependencies.
 down:
-	docker compose down
+	@docker rm -f $(IMAGE)-postgres >/dev/null 2>&1 || true
 .PHONY: init-db down
+
+# wait,name,command: run command every second until it succeeds, for 60s.
+define wait
+echo "waiting for $(1)..."; for i in $$(seq 60); do $(2) >/dev/null 2>&1 && exit 0; sleep 1; done; echo "$(1) did not start" >&2; exit 1
+endef
 
 # Apply the pending migrations, roll back the last one, or print their state.
 # Point DB_* at another database to migrate it.
@@ -84,11 +93,11 @@ tools:
 .PHONY: tools
 
 run:
-	$(LOCAL_ENV) go run ./cmd/server serve
+	$(LOCAL_ENV) go run ./cmd/server
 .PHONY: run
 
 build:
-	go build -ldflags="-X main.version=$(VERSION)" -o bin/server ./cmd/server
+	go build -ldflags="-X main.version=$(VERSION)" -o bin/ ./cmd/...
 
 test:
 	go test -race -count=1 ./...

@@ -1,59 +1,9 @@
-# Defaults of billing. Override any key with an environment variable: the
-# key in upper case with "__" between the levels, e.g. SERVER__GRPC__PORT.
-# Every key must be listed here, or its environment variable is ignored.
+# Override any key with an environment variable: SERVER__GRPC__PORT,
+# AUTH__DISABLED. Lists are comma-separated; REPLICAS is a JSON array.
 
-# =====================
-# Values that MUST be set per environment
-# =====================
-environment: local  # local, dev, staging, production
-
-postgres:
-  host: 127.0.0.1
-  port: 5432
-  database: billing
-  username: billing
-  password: ""
-  sslmode: require  # disable only for a local database
-  max_conns: 0      # 0: max(4, number of CPUs)
-  statement_timeout: 30s
-
-# Read replicas, as a list of objects with the keys of postgres. In the
-# environment: REPLICAS='[{"host":"replica-1","port":5432,...}]'.
-replicas: []
-
-redis:
-  address: ""  # host:port
-  username: ""
-  password: ""
-  db: 0
-  tls: true    # false only for a local Redis
-
-# Token introspection (RFC 7662). disabled is refused in production.
-auth:
-  disabled: false
-  introspection_url: ""
-  client_id: ""
-  client_secret: ""
-  issuer: ""
-  audience: ""
-  cache_key: ""  # at least 32 random bytes, shared by every instance
-
-pubsub:
-  project: ""
-  ordered: true              # the subscriptions' enable_message_ordering
-  max_delivery_attempts: 5   # the subscriptions' dead-letter policy, 0 without one
-  publishers:
-    greeting_sent:
-      topic: billing-greeting-sent
-  subscribers:
-    greeting_sent:
-      subscription: billing-greeting-sent-worker
-      concurrency: 10
-
-# =====================
-# Defaults (change them or keep them)
-# =====================
+environment: local  # production refuses auth.disabled and auth.mock_users
 reflection_enabled: false
+blocked_methods: []  # e.g. /billing.v1.BillingService/Method
 
 server:
   grpc:
@@ -70,11 +20,41 @@ server:
 admin:
   port: 0  # 0: off. Never expose it publicly.
 
-# Rules are in internal/middleware/ratelimit.go.
+auth:
+  disabled: false
+  mock_users: false  # with disabled: the caller is the X-Mock-User-Id header
+  introspection_url: ""
+  client_id: ""
+  client_secret: ""
+  issuer: ""
+  audience: ""
+  cache_key: ""  # at least 32 random bytes, shared by every instance
+
 rate_limit:
   enabled: true
-  dry_run: false  # true: never block, only log requests that would be limited
-  whitelist: []   # e.g. ip:10.0.0.0/8,user:qa-1
+  dry_run: false
+  whitelist: []  # e.g. ip:10.0.0.0/8,user:qa-1
 
-workers:
-  heartbeat: 1m
+postgres:
+  host: 127.0.0.1
+  port: 5432
+  database: billing
+  username: billing
+  password: ""
+  sslmode: require  # disable only for a local database
+  max_conns: 0      # 0: max(4, number of CPUs)
+  statement_timeout: 30s
+
+replicas: []
+
+redis:
+  address: ""
+  username: ""
+  password: ""
+  db: 0
+  tls: true  # false only for a local Redis
+
+pubsub:
+  project: ""
+  ordered: true
+  max_delivery_attempts: 5  # 0 without a dead-letter policy

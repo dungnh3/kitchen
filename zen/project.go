@@ -18,10 +18,11 @@ import (
 
 // projectParams are the flags shared by every template.
 type projectParams struct {
-	Module      string
-	Dir         string
-	Name        string
-	Description string
+	Module string
+	Dir    string
+	// Name is the last element of Module: the service name, used for the
+	// proto package, telemetry and the local containers.
+	Name string
 	// KitchenVersion is the version of the kitchen modules: a release, or a
 	// branch or commit that "go get" resolves.
 	KitchenVersion string
@@ -31,22 +32,17 @@ type projectParams struct {
 	set map[string]bool
 }
 
-func (p *projectParams) addFlags(fs *flag.FlagSet, example, nameUsage string) {
-	fs.StringVar(&p.Module, "module", "", "Go module path of the new project, e.g. "+example+" (required)")
-	fs.StringVar(&p.Dir, "dir", "", `output directory; must not exist or be empty, apart from a .git. "." generates into the current directory, with no folder of its own (default: last element of -module)`)
-	fs.StringVar(&p.Name, "name", "", nameUsage+" (default: last element of -module)")
-	fs.StringVar(&p.Description, "description", "", "one-line description for the README")
+func (p *projectParams) addFlags(fs *flag.FlagSet, example string) {
+	fs.StringVar(&p.Module, "module", "", "Go module path of the new project, e.g. "+example+"; its last element names the service (required)")
+	fs.StringVar(&p.Dir, "dir", "", `output directory; must not exist or be empty, apart from a .git. "." generates into the current directory (default: last element of -module)`)
 	fs.StringVar(&p.KitchenVersion, "kitchen-version", defaultRef, "version of the kitchen modules: a semantic version, or a branch or commit that go get resolves into a pseudo-version")
 	fs.BoolVar(&p.Yes, "yes", false, "never prompt; use flags only")
 }
 
 func (p *projectParams) applyDefaults() {
-	base := path.Base(p.Module)
-	if p.Name == "" {
-		p.Name = base
-	}
+	p.Name = path.Base(p.Module)
 	if p.Dir == "" {
-		p.Dir = base
+		p.Dir = p.Name
 	}
 }
 
@@ -62,29 +58,24 @@ func (p *projectParams) validate() []error {
 	} else if err := validateModule(p.Module); err != nil {
 		errs = append(errs, err)
 	}
-	if err := validateName(p.Name); err != nil {
-		errs = append(errs, err)
-	}
-	if err := validateDescription(p.Description); err != nil {
-		errs = append(errs, err)
-	}
 	if err := validateVersion("-kitchen-version", p.KitchenVersion); err != nil {
 		errs = append(errs, err)
 	}
-	if p.Dir != strings.TrimSpace(p.Dir) {
-		errs = append(errs, fmt.Errorf("-dir %q has spaces at its start or end", p.Dir))
-	}
-	if p.Dir != "" && filepath.Clean(p.Dir) == "." {
-		if entries, err := os.ReadDir(p.Dir); err == nil && scaffold.Occupied(entries) {
-			errs = append(errs, scaffold.ErrNotEmpty)
+	if p.Dir != "" {
+		if err := validateDir(p.Dir); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errs
 }
 
+// validateModule checks the module path and the service name it gives.
 func validateModule(m string) error {
 	if err := module.CheckPath(m); err != nil {
 		return fmt.Errorf("-module: %w", err)
+	}
+	if name := path.Base(m); !nameRE.MatchString(name) {
+		return fmt.Errorf("-module: the last element %q names the service: use lower-case letters, digits and dashes", name)
 	}
 	return nil
 }
@@ -96,121 +87,35 @@ func setFlags(fs *flag.FlagSet) map[string]bool {
 	return set
 }
 
-// Where the project is generated, the answer to the "location" question.
-const (
-	locationNew  = "new"
-	locationHere = "here"
-)
-
-// askProject asks for the module, name, directory and description that
-// were not given as flags. The directory is either a new one or the current
-// directory, where the project then has no folder of its own. The
-// description is empty unless the user types one.
-func (p *projectParams) askProject(ctx context.Context, a asker, example, nameTitle string) error {
-	if !p.set["module"] {
-		if err := a.input(ctx, question{
-			id: "module", title: "Go module path", placeholder: example, validate: validateModule,
-		}, &p.Module); err != nil {
-			return err
-		}
-	}
-	base := path.Base(p.Module)
-	if !p.set["name"] {
-		p.Name = base
-		if err := a.input(ctx, question{
-			id: "name", title: nameTitle, help: "Lower-case letters, digits and dashes.", validate: validateName,
-		}, &p.Name); err != nil {
-			return err
-		}
-	}
-	if !p.set["dir"] {
-		if err := p.askDir(ctx, a, base); err != nil {
-			return err
-		}
-	}
-	if !p.set["description"] {
-		if err := a.input(ctx, question{
-			id: "description", title: "Description", help: "One line for the README. Leave empty for none.", validate: validateDescription,
-		}, &p.Description); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// askDir asks where to generate the project.
-func (p *projectParams) askDir(ctx context.Context, a asker, base string) error {
-	where := locationNew
-	if err := a.choose(ctx, question{id: "location", title: "Output directory", options: []option{
-		{"A new directory", locationNew},
-		{"The current directory (cmd, internal, config... go straight into it)", locationHere},
-	}, validate: func(v string) error {
-		if v == locationHere {
-			return validateHere()
-		}
-		return nil
-	}}, &where); err != nil {
-		return err
-	}
-	if where == locationHere {
-		p.Dir = "."
+// askModule asks for the module path when it was not given as a flag. The
+// name and the directory follow from it; -dir changes the directory.
+func (p *projectParams) askModule(ctx context.Context, a asker, example string) error {
+	if p.set["module"] {
 		return nil
 	}
-	p.Dir = base
 	return a.input(ctx, question{
-		id: "dir", title: "Directory name", help: "It must not exist or must be empty.", validate: validateDir,
-	}, &p.Dir)
+		id: "module", title: "Go module path", placeholder: example,
+		help:     "Its last element names the service and the directory.",
+		validate: validateModuleAndDir,
+	}, &p.Module)
 }
 
-// validateHere checks that the project can go into the current directory.
-// It names what is in the way, since "not empty" alone does not say what to
-// remove or that the other choice exists.
-func validateHere() error {
-	err := validateDir(".")
-	if !errors.Is(err, scaffold.ErrNotEmpty) {
+// validateModuleAndDir checks the module and that its directory can be
+// created, so the user hears it before the next question.
+func validateModuleAndDir(m string) error {
+	if err := validateModule(m); err != nil {
 		return err
 	}
-	entries, rerr := os.ReadDir(".")
-	if rerr != nil {
-		return rerr
-	}
-	var names []string
-	for _, e := range entries {
-		if !scaffold.Ignored(e.Name()) {
-			names = append(names, e.Name())
-		}
-	}
-	more := ""
-	if len(names) > 3 {
-		names, more = names[:3], ", ..."
-	}
-	return fmt.Errorf("the current directory is not empty (it has %s%s): pick \"A new directory\", or run zen in an empty directory", strings.Join(names, ", "), more)
-}
-
-func validateName(n string) error {
-	if !nameRE.MatchString(n) {
-		return fmt.Errorf("-name %q: use lower-case letters, digits and dashes", n)
-	}
-	return nil
-}
-
-func validateDescription(d string) error {
-	if strings.ContainsAny(d, "\n\r") {
-		return errors.New("-description must be one line")
-	}
-	return nil
+	return validateDir(path.Base(m))
 }
 
 // validateDir refuses a directory that is not empty or a path that is a
-// file, so the user hears it before answering the remaining questions.
+// file.
 func validateDir(dir string) error {
-	if strings.TrimSpace(dir) == "" {
-		return errors.New("-dir must not be empty")
+	if strings.TrimSpace(dir) == "" || dir != strings.TrimSpace(dir) {
+		return fmt.Errorf("-dir %q: want a path without spaces at its start or end", dir)
 	}
-	if dir != strings.TrimSpace(dir) {
-		return fmt.Errorf("-dir %q has spaces at its start or end", dir)
-	}
-	st, err := os.Stat(dir)
+	st, err := os.Stat(dir) //nolint:gosec // the user names the output directory
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil
@@ -224,7 +129,7 @@ func validateDir(dir string) error {
 		return err
 	}
 	if scaffold.Occupied(entries) {
-		return fmt.Errorf("-dir %q: %w", dir, scaffold.ErrNotEmpty)
+		return fmt.Errorf("-dir %q: %w", filepath.Clean(dir), scaffold.ErrNotEmpty)
 	}
 	return nil
 }

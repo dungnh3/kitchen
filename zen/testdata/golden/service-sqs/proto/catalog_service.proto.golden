@@ -2,14 +2,4 @@ syntax = "proto3";
 
 package catalog.v1;
 
-import "google/api/annotations.proto";
-import "catalog_message.proto";
-
-// CatalogService is the public API of catalog.
-service CatalogService {
-  // Greetings is an example method. Replace it with the methods of the
-  // service.
-  rpc Greetings(GreetingsRequest) returns (GreetingsResponse) {
-    option (google.api.http) = {get: "/greetings"};
-  }
-}
+service CatalogService {}

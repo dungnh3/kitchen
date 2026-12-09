@@ -23,9 +23,6 @@ type asker interface {
 	input(ctx context.Context, q question, v *string) error
 	choose(ctx context.Context, q question, v *string) error
 	chooseMany(ctx context.Context, q question, v *[]string) error
-	confirm(ctx context.Context, q question, v *bool) error
-	// note prints a line between two questions.
-	note(msg string)
 }
 
 // question is one prompt. id is stable; tests answer by it.
@@ -129,17 +126,6 @@ func (a huhAsker) chooseMany(ctx context.Context, q question, v *[]string) error
 	return nil
 }
 
-func (a huhAsker) confirm(ctx context.Context, q question, v *bool) error {
-	f := huh.NewConfirm().Title(q.title).Description(q.help).Affirmative("Yes").Negative("No").Value(v)
-	if err := a.run(ctx, f); err != nil {
-		return err
-	}
-	a.answered(q, map[bool]string{true: "yes", false: "no"}[*v])
-	return nil
-}
-
-func (a huhAsker) note(msg string) { _, _ = fmt.Fprintln(a.out, "  "+msg) }
-
 func huhOptions(opts []option) []huh.Option[string] {
 	out := make([]huh.Option[string], len(opts))
 	for i, o := range opts {
@@ -153,16 +139,4 @@ func cmpOr(s, empty string) string {
 		return empty
 	}
 	return s
-}
-
-// confirmCreate asks for a last yes before anything is written.
-func confirmCreate(ctx context.Context, a asker, dir string) error {
-	ok := true
-	if err := a.confirm(ctx, question{id: "confirm", title: "Create the project in " + dir + "?"}, &ok); err != nil {
-		return err
-	}
-	if !ok {
-		return errCanceled
-	}
-	return nil
 }

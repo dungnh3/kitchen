@@ -1,0 +1,33 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+
+	"github.com/dungnh3/kitchen/otelx/sdk"
+	"github.com/dungnh3/kitchen/redisx"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/acme/catalog/config"
+)
+
+func openRedis(ctx context.Context, cfg config.Redis, tel *sdk.Telemetry) (redis.UniversalClient, error) {
+	rc := redisx.Config{
+		Addrs:    []string{cfg.Address},
+		Username: cfg.Username,
+		Password: cfg.Password,
+		DB:       cfg.DB,
+	}
+	if cfg.TLS {
+		rc.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	rdb, err := redisx.Open(ctx, rc,
+		redisx.WithTracerProvider(tel.TracerProvider()),
+		redisx.WithMeterProvider(tel.MeterProvider()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("redis: %w", err)
+	}
+	return rdb, nil
+}

@@ -2,6 +2,8 @@ module github.com/acme/mailer
 
 go 1.26.0
 
+// The protoc plugins of "make gen", at the versions of the runtime
+// libraries. "go mod tidy" adds the other requirements.
 tool (
 	github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-grpc-gateway
 	github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv2
@@ -12,19 +14,12 @@ tool (
 require (
 	github.com/dungnh3/kitchen v0.1.0
 	github.com/dungnh3/kitchen/auth v0.1.0
-	github.com/dungnh3/kitchen/jobs/pgx v0.1.0
 	github.com/dungnh3/kitchen/otelx/prometheus v0.1.0
 	github.com/dungnh3/kitchen/otelx/sdk v0.1.0
 	github.com/dungnh3/kitchen/pgx/gorm v0.1.0
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/dungnh3/kitchen/jobs/pgx v0.1.0
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0
-	github.com/jackc/pgx/v5 v5.13.0
-	github.com/prometheus/client_golang v1.25.0
-	github.com/spf13/viper v1.21.0
-	golang.org/x/text v0.44.0
-	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c
 	google.golang.org/grpc v1.85.0
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc v1.6.2
 	google.golang.org/protobuf v1.36.12
-	gorm.io/gorm v1.31.2
 )

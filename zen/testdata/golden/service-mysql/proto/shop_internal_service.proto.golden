@@ -2,15 +2,6 @@ syntax = "proto3";
 
 package shop.v1;
 
-import "google/api/annotations.proto";
-import "shop_internal_message.proto";
-
-// InternalShopService is the API that other services of the platform
-// call. Keep its routes under /internal so the ingress can refuse them from
-// the internet.
-service InternalShopService {
-  // InternalGreetings is an example method.
-  rpc InternalGreetings(InternalGreetingsRequest) returns (InternalGreetingsResponse) {
-    option (google.api.http) = {get: "/internal/greetings"};
-  }
-}
+// Keep the routes under /internal so the ingress can refuse them from the
+// internet.
+service InternalShopService {}

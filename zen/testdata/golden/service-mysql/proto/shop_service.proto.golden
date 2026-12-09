@@ -2,14 +2,4 @@ syntax = "proto3";
 
 package shop.v1;
 
-import "google/api/annotations.proto";
-import "shop_message.proto";
-
-// ShopService is the public API of shop.
-service ShopService {
-  // Greetings is an example method. Replace it with the methods of the
-  // service.
-  rpc Greetings(GreetingsRequest) returns (GreetingsResponse) {
-    option (google.api.http) = {get: "/greetings"};
-  }
-}
+service ShopService {}

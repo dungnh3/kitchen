@@ -17,10 +17,11 @@ COPY . .
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/server
+    go build -ldflags="-s -w -X main.version=${VERSION}" -o /out/ ./cmd/...
 
 FROM gcr.io/distroless/static-debian13:nonroot
-COPY --from=build /out/server /server
+COPY --from=build /out/server /out/worker /
 USER nonroot:nonroot
 EXPOSE 8080 10000
+# The worker runs the same image with the command /worker.
 ENTRYPOINT ["/server"]

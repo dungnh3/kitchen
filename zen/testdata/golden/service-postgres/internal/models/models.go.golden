@@ -1,2 +1,2 @@
-// Package models holds the gorm models of the service.
+// Package models holds the gorm models and the events of the service.
 package models

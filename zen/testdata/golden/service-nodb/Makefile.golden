@@ -1,5 +1,5 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-IMAGE   ?= edge-gw
+IMAGE   ?= edge-gateway
 
 DOCS_DIR := ./docs
 FILES     = $(wildcard $(DOCS_DIR)/*_service.swagger.json)
@@ -12,8 +12,9 @@ GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v
 MOCKERY       := go run github.com/vektra/mockery/v2@v2.53.8
 REDOCLY       ?= redocly
 
-# Local runs: no auth, readable logs and the dependencies of compose.yaml.
-LOCAL_ENV := AUTH__DISABLED=true LOG_FORMAT=text
+# Local runs: no auth (the caller is the X-Mock-User-Id header, if any),
+# readable logs and the dependencies of "make init-db".
+LOCAL_ENV := AUTH__DISABLED=true AUTH__MOCK_USERS=true LOG_FORMAT=text
 
 # Regenerate pb/ and docs/ from proto/. The generated code is committed.
 gen: buf_gen swagger_gen
@@ -31,14 +32,18 @@ swagger_gen:
 	done
 .PHONY: swagger_gen
 
-# Start the local dependencies of compose.yaml.
-init-db:
-	docker compose up -d --wait
+# Start the local dependencies in Docker. They start empty every time.
+init-db: down
 
-# Stop the local dependencies.
+# Stop and remove the local dependencies.
 down:
-	docker compose down
+	@docker rm -f  >/dev/null 2>&1 || true
 .PHONY: init-db down
+
+# wait,name,command: run command every second until it succeeds, for 60s.
+define wait
+echo "waiting for $(1)..."; for i in $$(seq 60); do $(2) >/dev/null 2>&1 && exit 0; sleep 1; done; echo "$(1) did not start" >&2; exit 1
+endef
 
 # Generate mocks of the interfaces under internal/ into internal/mocks.
 mock:
@@ -55,11 +60,11 @@ tools:
 .PHONY: tools
 
 run:
-	$(LOCAL_ENV) go run ./cmd/server serve
+	$(LOCAL_ENV) go run ./cmd/server
 .PHONY: run
 
 build:
-	go build -ldflags="-X main.version=$(VERSION)" -o bin/server ./cmd/server
+	go build -ldflags="-X main.version=$(VERSION)" -o bin/ ./cmd/...
 
 test:
 	go test -race -count=1 ./...

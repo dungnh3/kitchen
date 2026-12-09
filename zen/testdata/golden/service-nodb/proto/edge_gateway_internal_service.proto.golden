@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+package edge_gateway.v1;
+
+// Keep the routes under /internal so the ingress can refuse them from the
+// internet.
+service InternalEdgeGatewayService {}

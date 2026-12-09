@@ -146,6 +146,39 @@ An existing project is unaffected. To follow `main` in a project that
 requires a release, run `go get github.com/dungnh3/kitchen@main` (and the
 other kitchen modules it requires) and set `kitchen_version` in `.zen.yaml`.
 
+## 9. Config: viper and `default.yaml`
+
+The `config` package of generated services and MCP servers uses
+`github.com/spf13/viper` instead of `caarlos0/env`. It reads the embedded
+`config/default.yaml` and applies environment variables on top. There is no
+config-file path variable. `Load()` returns an error and never exits.
+
+Environment variables use `KEY__SUBKEY` (`__` separates a section from its
+key). Top-level settings keep their names.
+
+| Before | Now |
+|---|---|
+| `DB_URL`, `DB_MIGRATE_ON_START`, ... | `DATABASE__URL`, `DATABASE__MIGRATE_ON_START`, ... |
+| `REDIS_ADDRS`, `REDIS_TLS`, ... | `REDIS__ADDRS`, `REDIS__TLS`, ... |
+| `CACHE_TTL` | `CACHE__TTL` |
+| `PUBSUB_PROJECT`, `PUBSUB_BROKERS`, `PUBSUB_ITEMS_TOPIC`, ... | `PUBSUB__PROJECT`, `PUBSUB__BROKERS`, `PUBSUB__ITEMS_TOPIC`, ... |
+| `JOBS_WORKERS` | `JOBS__WORKERS` |
+| `WEBHOOK_DELIVERY_*` | `WEBHOOK_DELIVERY__*` |
+| `AUTH_*` | `AUTH__*` |
+| `RATE_LIMIT_*` | `RATE_LIMIT__*` |
+| `PUBSUB_<NAME>_*` (`zen add consumer`) | `PUBSUB__<NAME>__*` |
+| `<NAME>_ADDR`, `_TIMEOUT`, `_INSECURE`, `_CA_FILE` (`zen add client`) | `CLIENTS__<NAME>__ADDR`, ... |
+| `<NAME>_WEBHOOK_SECRET` (`zen add webhook`) | `WEBHOOKS__<NAME>__SECRETS` |
+| `APP_ENV`, `GRPC_ADDR`, `HTTP_ADDR`, `ADMIN_ADDR`, `SHUTDOWN_*`, `TRUSTED_PROXIES`, `ERROR_DOMAIN`, `MCP_*`, `LOG_*`, `OTEL_*`, `AWS_*`, `PUBSUB_EMULATOR_HOST` | unchanged |
+
+`zen add consumer|client|webhook` also add their keys to `default.yaml`.
+A key missing from `default.yaml` is ignored by viper, so an override of it
+has no effect.
+
+An existing project is unaffected: its `config` package is its own code.
+Move it by hand if it should follow: rename the variables in deployments and
+`docs/ENV.md`. The generated `Makefile` still takes `DB_URL` as a make
+variable and passes it as `DATABASE__URL`.
 
 ## 10. zen v2: services only, vulgen layout (2026-12)
 
@@ -180,3 +213,31 @@ An existing project is unaffected: it is its own code, and zen v2 has no
 command that reads it. Nothing needs to change unless the project upgrades
 `pubsub/outbox/pgx` or `jobs/pgx` / `jobs/mysql`, whose gorm APIs are
 described in their own migration guides.
+
+## 11. zen v2.1: fewer questions, features and files (2026-12-09)
+
+| Before | Now |
+|---|---|
+| `-with cache\|lease\|outbox\|webhooks` | Removed. Wire `cache`, `lease`, `pubsub/outbox` or `webhook/delivery` by hand, following their `USAGE.md`. |
+| `-name`, `-description` | Removed. The last element of `-module` is the service name. |
+| `-dry-run`, `-no-generate` | Removed. zen always runs `go mod tidy` and `buf generate`, and prints the manual steps if they fail. |
+| Questions: module, name, location, directory, description, database, features, broker, confirmation | Module, database, features, and the broker with `pubsub`. |
+| `compose.yaml`, `make init-db` = `docker compose up` | `make init-db` runs each dependency with `docker run` and waits for it; `make down` removes the containers. |
+| `docs/ENV.md`, `.github/pull_request_template.md` | Not generated; `default.yaml` documents every key. |
+| `.golangci.yml` with layer rules and extra linters | Only the D5/D7 depguard and forbidigo rules. |
+| `workers.jobs.workers` | `jobs.workers` (`JOBS__WORKERS`). |
+| `go.mod` with every requirement pinned | Kitchen modules and protoc-plugin libraries only; `go mod tidy` adds the rest. |
+| `server [serve\|worker]` in `cmd/server` | Two binaries without arguments: `cmd/server` and `cmd/worker`. The image holds both; run the worker with the command `/worker`. |
+| `internal/must`, `must.InitDependencies` | `internal/bootstrap`; `bootstrap.Run(version, check, fn)` starts a binary. `Dependencies` carries `Config`, `Logger` and `Version`. |
+| `config/<dep>.go` | One `config/config.go`. |
+| `Greetings`, `GreetingSent`, `internal/consumers`, the heartbeat task | Removed: services start empty. Consume with `deps.Subscribe` in `cmd/worker`, register tasks in `internal/scheduler`. Kafka dead-letters go to `<topic>.dlq`. |
+| `pubsub.publishers` / `pubsub.subscribers` keys | Removed; topics and subscriptions are named in code. `LOCAL_SUBSCRIPTIONS`, `LOCAL_TOPICS`, `LOCAL_QUEUES` in the Makefile list what `make init-db` creates. |
+
+New in the generated service:
+
+- `auth.mock_users` (`AUTH__MOCK_USERS`): with `auth.disabled`, the caller is
+  the `X-Mock-User-Id` header. Refused in production. `make run` sets it.
+- `blocked_methods` (`BLOCKED_METHODS`): gRPC full method names answered with
+  PERMISSION_DENIED and the reason `METHOD_DISABLED`.
+
+Existing projects are unaffected.

@@ -25,7 +25,7 @@ func TestValidateVersion(t *testing.T) {
 func TestServiceFollowsBranch(t *testing.T) {
 	p := serviceParams{
 		projectParams: projectParams{Module: "example.com/x/svc", KitchenVersion: "main"},
-		DB:            dbPostgres, With: []string{withLease},
+		DB:            dbPostgres, With: []string{withRedis},
 	}
 	p.applyDefaults()
 	files, get, err := renderServiceRefs(p)
@@ -33,7 +33,7 @@ func TestServiceFollowsBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"github.com/dungnh3/kitchen/auth@main", "github.com/dungnh3/kitchen/lease/redis@main",
+		"github.com/dungnh3/kitchen/auth@main",
 		"github.com/dungnh3/kitchen/otelx/prometheus@main", "github.com/dungnh3/kitchen/otelx/sdk@main",
 		"github.com/dungnh3/kitchen/pgx/gorm@main", "github.com/dungnh3/kitchen/ratelimit/redis@main",
 		"github.com/dungnh3/kitchen@main",
@@ -45,7 +45,7 @@ func TestServiceFollowsBranch(t *testing.T) {
 	if strings.Contains(mod, "dungnh3/kitchen") {
 		t.Errorf("go.mod still has kitchen requirements:\n%s", mod)
 	}
-	if !strings.Contains(mod, "github.com/jackc/pgx/v5") || !strings.Contains(mod, "tool (") {
+	if !strings.Contains(mod, "google.golang.org/grpc ") || !strings.Contains(mod, "tool (") {
 		t.Errorf("go.mod lost its other requirements:\n%s", mod)
 	}
 }

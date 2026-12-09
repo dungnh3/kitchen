@@ -1,0 +1,46 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/dungnh3/kitchen/server"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/acme/catalog/internal/bootstrap"
+)
+
+var version = "dev"
+
+func main() {
+	if err := bootstrap.Run(version, nil, work); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func work(ctx context.Context, deps *bootstrap.Dependencies) error {
+	var runners []func(context.Context) error
+
+	if len(runners) == 0 {
+		return errors.New("worker: nothing to run: subscribe with deps.Subscribe")
+	}
+	if addr := deps.Config.Admin.Addr(); addr != "" {
+		admin := server.NewAdmin(addr, append(deps.AdminOptions(),
+			server.WithAdminChecks(deps.Checks()...),
+			server.WithAdminLogger(deps.Logger),
+			server.WithAdminVersion(deps.Version),
+		)...)
+		runners = append(runners, admin.Run)
+	}
+
+	g, gctx := errgroup.WithContext(ctx)
+	for _, r := range runners {
+		g.Go(func() error { return r(gctx) })
+	}
+	deps.Logger.InfoContext(ctx, "worker started")
+	defer deps.Logger.InfoContext(ctx, "worker stopped")
+	return g.Wait()
+}

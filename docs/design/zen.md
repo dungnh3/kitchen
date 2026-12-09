@@ -8,6 +8,31 @@ zen v2 generates one thing: a gRPC + REST service server shaped like
 on the kitchen canonical packages (D7) instead of the libraries vulgen calls
 directly.
 
+## Revision (2026-12-09): leaner, closer to vulgen's ease of use
+
+The owner compared zen with `vulgen-service` again: zen asked too much,
+shipped too many tooling files, and its templates were hard to maintain.
+Decisions, superseding the table below where they differ:
+
+| Topic | Decision |
+|---|---|
+| Template engine | Keep `text/template` with `{% %}` and the golden files. Each optional dependency gets a file of its own in `internal/bootstrap/<dep>.go`; the configuration stays in one `config/config.go`. |
+| `go.mod` | Only the kitchen modules and the protoc-plugin libraries are written; `go mod tidy` adds the rest. |
+| Features | Remove `cache`, `lease`, `outbox` and `webhooks`. Keep `redis`, `pubsub` (gcp, kafka, sqs) and `jobs`; `-db postgres\|mysql\|none`. The kitchen packages stay; only zen stops generating them. |
+| Questions | Module, database, features, and the broker with `pubsub`. Name and directory follow from the module. No final confirmation. |
+| Flags | Remove `-name`, `-description`, `-dry-run` and `-no-generate`. Keep `-module`, `-dir`, `-db`, `-with`, `-pubsub`, `-kitchen-version`, `-yes`. |
+| Tooling files | Remove `compose.yaml`, `docs/ENV.md` and the PR template. `.golangci.yml` keeps only the D5/D7 depguard/forbidigo rules. |
+| Local dependencies | `make init-db` starts the database, Redis and the broker with `docker run` (vulgen style) and waits for them; `make down` removes them. |
+| Auth | Unchanged: fail-closed for every method, internal ones included. |
+| From vulgen | Mock users: `X-Mock-User-Id` is the caller when `auth.disabled` and `auth.mock_users` are both set; `config.ValidateAuth` refuses either in production; `make run` sets both. Blocked methods: `blocked_methods` lists gRPC full method names answered with PERMISSION_DENIED (`METHOD_DISABLED`); the interceptor runs after auth and rate limits. |
+| Config | viper as in vulgen (embedded `default.yaml`, `KEY__SUB`), keeping `Load` returning an error, `Validate`, TLS on by default. |
+| Migrations | goose (unchanged). |
+| Tests | `TestGeneratedServiceRuns` (`ZEN_TEST_E2E=1`) generates each golden case, adds a `Ping` method, a subscriber and a task the way a team would, runs `make init-db` and `make migrate-up`, starts the server and the worker with the environment of `make run`, and calls the API with real auth (fake RFC 7662 endpoint), mock users and blocked methods. |
+| Processes (sample review) | Two binaries, no arguments: `cmd/server` serves, `cmd/worker` runs the tasks and subscribers (with `pubsub` or `jobs`). Both start with `bootstrap.Run(version, check, fn)`: logging, signals, `config.Load`, an optional check (`ValidateAuth` for the server), the dependencies, and `fn(ctx, deps)`. The worker runs its runners with `errgroup` and refuses to start with nothing to run. |
+| Package names (sample review) | `internal/must` becomes `internal/bootstrap`. `Dependencies` carries `Config`, `Logger` and `Version`, so the middleware and services take only `deps`. |
+| Examples (sample review) | No examples: no `Greetings` RPC, no `GreetingSent` event, no consumer or heartbeat task, no `ERR_GREETING_NOT_FOUND`. The services are empty and have no `RegisterGateway` until their first `google.api.http` method (the README shows it). The wiring stays: `deps.Broker` publishes, `deps.Subscribe` consumes (Kafka dead-letters to `<topic>.dlq`), `scheduler.RegisterTasks` registers tasks. |
+| Comments (sample review) | Only comments that say what the code cannot: no doc comment that repeats a name, so readers (and AI tools) are not misled by stale prose. |
+
 ## Owner decisions (2026-12-07)
 
 | Topic | Decision |

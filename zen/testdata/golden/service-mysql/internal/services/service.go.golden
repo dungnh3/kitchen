@@ -1,50 +1,26 @@
-// Package services implements the gRPC API. The server serves it over gRPC
-// and, through the google.api.http options in proto/, over REST.
-//
-// Request validation (protovalidate rules in proto/), errors,
-// authentication, rate limits, logging and tracing are handled by the
-// server before a method runs; methods implement the business logic and
-// return errs errors (see internal/errors).
+// Package services implements the gRPC API, also served over REST through
+// the google.api.http options in proto/.
 package services
 
 import (
-	"context"
-
-	"github.com/dungnh3/kitchen/log"
-	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/grpc"
 
-	"github.com/acme/shop/config"
-	"github.com/acme/shop/internal/must"
+	"github.com/acme/shop/internal/bootstrap"
 	"github.com/acme/shop/pb"
 )
 
-// Service implements ShopService and InternalShopService.
 type Service struct {
 	pb.UnimplementedShopServiceServer
 	pb.UnimplementedInternalShopServiceServer
 
-	cfg    *config.Config
-	logger *log.Logger
-	deps   *must.Dependencies
+	deps *bootstrap.Dependencies
 }
 
-// NewService returns the service. logger nil means log.Default().
-func NewService(cfg *config.Config, logger *log.Logger, deps *must.Dependencies) *Service {
-	return &Service{cfg: cfg, logger: log.OrDefault(logger), deps: deps}
+func New(deps *bootstrap.Dependencies) *Service {
+	return &Service{deps: deps}
 }
 
-// RegisterGRPC implements server.Service.
 func (s *Service) RegisterGRPC(r grpc.ServiceRegistrar) {
 	pb.RegisterShopServiceServer(r, s)
 	pb.RegisterInternalShopServiceServer(r, s)
-}
-
-// RegisterGateway implements server.GatewayRegistrar: the REST routes of
-// both services.
-func (s *Service) RegisterGateway(ctx context.Context, mux *runtime.ServeMux, conn *grpc.ClientConn) error {
-	if err := pb.RegisterShopServiceHandler(ctx, mux, conn); err != nil {
-		return err
-	}
-	return pb.RegisterInternalShopServiceHandler(ctx, mux, conn)
 }

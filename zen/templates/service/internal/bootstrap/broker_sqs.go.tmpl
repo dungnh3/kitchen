@@ -1,0 +1,55 @@
+package bootstrap
+
+import (
+	"context"
+
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/dungnh3/kitchen/pubsub"
+	"github.com/dungnh3/kitchen/pubsub/sqs"
+)
+
+// Broker publishes to and reads SQS queues; a topic is a queue URL.
+type Broker interface {
+	pubsub.Publisher
+	Source(queueURL string) (pubsub.Source, error)
+}
+
+type sqsBroker struct {
+	*sqs.Publisher
+	client *awssqs.Client
+	d      *Dependencies
+}
+
+// openBroker reads AWS_REGION, the credentials and AWS_ENDPOINT_URL_SQS
+// from the environment.
+func (d *Dependencies) openBroker(ctx context.Context) (Broker, error) {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client := awssqs.NewFromConfig(awsCfg)
+	pub, err := sqs.NewPublisher(client)
+	if err != nil {
+		return nil, err
+	}
+	return &sqsBroker{Publisher: pub, client: client, d: d}, nil
+}
+
+func (b *sqsBroker) Source(queueURL string) (pubsub.Source, error) {
+	return sqs.NewSource(b.client, queueURL, sqs.WithSourceLogger(b.d.Logger))
+}
+
+// Subscribe returns the runner that consumes queueURL with h. Brokers
+// deliver at least once, so h must be idempotent.
+func (d *Dependencies) Subscribe(queueURL string, h pubsub.Handler, opts ...pubsub.Option) (func(context.Context) error, error) {
+	src, err := d.Broker.Source(queueURL)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := pubsub.NewSubscriber(src, h, append([]pubsub.Option{pubsub.WithLogger(d.Logger)}, opts...)...)
+	if err != nil {
+		return nil, err
+	}
+	return sub.Run, nil
+}
