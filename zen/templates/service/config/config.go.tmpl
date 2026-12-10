@@ -218,21 +218,35 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("blocked_methods: %q is not a gRPC full method name (/package.Service/Method)", m))
 		}
 	}
-{%- if .Postgres %}
-	errs = append(errs, c.Postgres.validate("postgres"))
-{%- else if .MySQL %}
-	errs = append(errs, c.MySQL.validate("mysql"))
+	return errors.Join(errs...)
+}
+{%- if or .SQL .Redis .GCP .Kafka .Jobs %}
+
+// The checks below run only for the binaries that declare the dependency.
 {%- end %}
 {%- if .SQL %}
+
+func (c *Config) Validate{% .DBName %}() error {
+	errs := []error{c.{% .DBName %}.validate("{% .StoreDir %}")}
 	for i, r := range c.Replicas {
 		errs = append(errs, r.validate(fmt.Sprintf("replicas[%d]", i)))
 	}
+	return errors.Join(errs...)
+}
 {%- end %}
 {%- if .Redis %}
+
+func (c *Config) ValidateRedis() error {
 	if c.Redis.Address == "" {
-		errs = append(errs, errors.New("redis.address is required"))
+		return errors.New("redis.address is required")
 	}
+	return nil
+}
 {%- end %}
+{%- if or .GCP .Kafka %}
+
+func (c *Config) ValidatePubSub() error {
+	var errs []error
 {%- if .GCP %}
 	if c.PubSub.Project == "" {
 		errs = append(errs, errors.New("pubsub.project is required"))
@@ -240,7 +254,7 @@ func (c *Config) Validate() error {
 	if c.PubSub.MaxDeliveryAttempts < 0 {
 		errs = append(errs, errors.New("pubsub.max_delivery_attempts must not be negative"))
 	}
-{%- else if .Kafka %}
+{%- else %}
 	if len(c.PubSub.Brokers) == 0 {
 		errs = append(errs, errors.New("pubsub.brokers is required"))
 	}
@@ -248,13 +262,18 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("pubsub.max_delivery_attempts must be at least 1"))
 	}
 {%- end %}
-{%- if .Jobs %}
-	if c.Jobs.Workers < 1 {
-		errs = append(errs, errors.New("jobs.workers must be at least 1"))
-	}
-{%- end %}
 	return errors.Join(errs...)
 }
+{%- end %}
+{%- if .Jobs %}
+
+func (c *Config) ValidateJobs() error {
+	if c.Jobs.Workers < 1 {
+		return errors.New("jobs.workers must be at least 1")
+	}
+	return nil
+}
+{%- end %}
 {%- if .Postgres %}
 
 func (p Postgres) validate(key string) error {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/dungnh3/kitchen/auth"
 	xcontext "github.com/dungnh3/kitchen/context"
 	"github.com/dungnh3/kitchen/errs"
 	"github.com/dungnh3/kitchen/server"
@@ -20,9 +19,18 @@ import (
 var version = "dev"
 
 func main() {
-	if err := bootstrap.Run(version, (*config.Config).ValidateAuth, serve); err != nil {
+	if err := bootstrap.Run(version, serve, options()...); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+func options() []bootstrap.Option {
+	return []bootstrap.Option{
+		bootstrap.WithCheck((*config.Config).ValidateAuth),
+		bootstrap.WithMySQL(),
+		bootstrap.WithRedis(),
+		bootstrap.WithJobs(),
 	}
 }
 
@@ -33,21 +41,18 @@ func serve(ctx context.Context, deps *bootstrap.Dependencies) error {
 	if err != nil {
 		return fmt.Errorf("errors: %w", err)
 	}
-	errh := errs.NewHandler(errs.Config{Logger: logger, Localizer: bundle, Domain: cfg.Server.ErrorDomain})
+	errH := errs.NewHandler(errs.Config{Logger: logger, Localizer: bundle, Domain: cfg.Server.ErrorDomain})
 
-	limiter, err := middleware.RateLimit(deps, errh)
+	limiter, err := middleware.RateLimit(deps, errH)
 	if err != nil {
 		return err
 	}
 	opts := []server.Option{
 		server.WithLogger(logger),
 		server.WithVersion(deps.Version),
-		server.WithErrors(errh),
+		server.WithErrors(errH),
 		server.WithGRPCAddr(cfg.Server.GRPC.Addr()),
 		server.WithHTTPAddr(cfg.Server.HTTP.Addr()),
-		server.WithTracerProvider(deps.Telemetry.TracerProvider()),
-		server.WithMeterProvider(deps.Telemetry.MeterProvider()),
-		server.WithPropagator(deps.Telemetry.Propagator()),
 		server.WithRateLimit(limiter),
 		server.WithShutdownDelay(cfg.Server.ShutdownDelay),
 		server.WithShutdownTimeout(cfg.Server.ShutdownTimeout),
@@ -67,25 +72,14 @@ func serve(ctx context.Context, deps *bootstrap.Dependencies) error {
 	if cfg.ReflectionEnabled {
 		opts = append(opts, server.WithReflection())
 	}
-	if len(cfg.BlockedMethods) > 0 {
-		unary, stream := middleware.Blocked(cfg.BlockedMethods)
-		opts = append(opts, server.WithUnaryInterceptors(unary), server.WithStreamInterceptors(stream))
-	}
+	opts = append(opts, middleware.Blocked(cfg.BlockedMethods)...)
 
-	authn, closeAuth, err := middleware.Auth(deps, errh)
+	authOpts, closeAuth, err := middleware.Auth(ctx, deps, errH)
 	if err != nil {
 		return err
 	}
 	defer closeAuth()
-	switch {
-	case cfg.Auth.MockUsers:
-		logger.WarnContext(ctx, "authentication is disabled: the caller is the "+middleware.HeaderMockUserID+" header")
-		opts = append(opts, server.WithAuth(authn), server.WithForwardHeaders(middleware.HeaderMockUserID))
-	case authn == nil:
-		logger.WarnContext(ctx, "authentication is disabled: every caller is anonymous")
-	default:
-		opts = append(opts, server.WithAuth(authn), server.WithUserIDFrom(auth.SubjectFromContext))
-	}
+	opts = append(opts, authOpts...)
 
 	srv, err := server.New(opts...)
 	if err != nil {

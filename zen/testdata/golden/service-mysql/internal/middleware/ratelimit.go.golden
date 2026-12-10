@@ -16,7 +16,7 @@ func RateLimitPolicy() (def ratelimit.Policy, methods map[string]ratelimit.Polic
 	return ratelimit.Policy{Limits: ratelimit.DefaultLimits()}, map[string]ratelimit.Policy{}
 }
 
-func RateLimit(deps *bootstrap.Dependencies, errh *errs.Handler) (*ratelimit.Limiter, error) {
+func RateLimit(deps *bootstrap.Dependencies, errH *errs.Handler) (*ratelimit.Limiter, error) {
 	cfg := deps.Config.RateLimit
 	def, methods := RateLimitPolicy()
 	rlCfg := ratelimit.Config{
@@ -26,7 +26,7 @@ func RateLimit(deps *bootstrap.Dependencies, errh *errs.Handler) (*ratelimit.Lim
 		Exempt:        cfg.Whitelist,
 		DryRun:        cfg.DryRun,
 		Disabled:      !cfg.Enabled,
-		Errors:        errh,
+		Errors:        errH,
 		Logger:        deps.Logger,
 		MeterProvider: deps.Telemetry.MeterProvider(),
 	}

@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/dungnh3/kitchen/jobs"
@@ -19,6 +20,11 @@ import (
 // business write.
 type JobsClient = jobs.Client[*gorm.DB]
 
+// WithJobs also opens {% .DBTitle %}, which holds the jobs.
+func WithJobs() Option {
+	return func(o *options) { o.jobs, o.{% .StoreDir %} = true, true }
+}
+
 func (d *Dependencies) newJobs(opts ...jobs.Option) (*JobsClient, error) {
 {%- if .MySQL %}
 	drv, err := jobsmysql.New(d.DB)
@@ -28,7 +34,7 @@ func (d *Dependencies) newJobs(opts ...jobs.Option) (*JobsClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jobs.NewClient(drv, append([]jobs.Option{
+	return jobs.NewClient[*gorm.DB](drv, append([]jobs.Option{
 		jobs.WithLogger(d.Logger),
 		jobs.WithTracerProvider(d.Telemetry.TracerProvider()),
 		jobs.WithMeterProvider(d.Telemetry.MeterProvider()),
@@ -38,6 +44,9 @@ func (d *Dependencies) newJobs(opts ...jobs.Option) (*JobsClient, error) {
 // JobsRunner runs the tasks of internal/scheduler. It returns nil when no
 // task is registered.
 func (d *Dependencies) JobsRunner() (func(context.Context) error, error) {
+	if d.Jobs == nil {
+		return nil, errors.New("jobs: declare bootstrap.WithJobs()")
+	}
 	reg := jobs.NewRegistry()
 	if err := scheduler.RegisterTasks(reg, d.Logger); err != nil {
 		return nil, fmt.Errorf("register tasks: %w", err)
@@ -48,7 +57,6 @@ func (d *Dependencies) JobsRunner() (func(context.Context) error, error) {
 	c, err := d.newJobs(
 		jobs.WithRegistry(reg),
 		jobs.WithQueues(jobs.Queue{Name: "default", Workers: d.Config.Jobs.Workers}),
-		jobs.WithPeriodic(scheduler.PeriodicTasks()...),
 		jobs.WithShutdownTimeout(d.Config.Server.ShutdownTimeout),
 	)
 	if err != nil {

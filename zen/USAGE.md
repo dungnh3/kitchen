@@ -125,10 +125,10 @@ pb/  docs/*.swagger.json      (make gen)
 
 | Path | Content |
 |---|---|
-| `cmd/server`, `cmd/worker` | `main` calls `bootstrap.Run` with the server or the worker; no arguments. `cmd/worker` exists with `pubsub` or `jobs`. |
+| `cmd/server`, `cmd/worker` | `main` calls `bootstrap.Run(version, serve, options()...)`; no arguments. `options()` lists what the binary needs. `cmd/worker` exists with `pubsub` or `jobs`. |
 | `config` | viper, as in vulgen: nested keys in an embedded `default.yaml`, every key overridable as `KEY__SUB` (for example `SERVER__GRPC__PORT`). `Load` returns an error and validates. One file. |
-| `internal/bootstrap` | `Run(version, check, fn)`: logging, signals, `config.Load`, `check` (`ValidateAuth` for the server), then `Dependencies` (config, logger, telemetry, gorm DB with replicas, repository, Redis, broker, jobs client) with an idempotent `Close`. |
-| `internal/middleware` | Auth (`auth.NewIntrospection` + `auth.New`), mock users for local runs (`X-Mock-User-Id`), rate limits (`RateLimitPolicy`) and `blocked_methods` (PERMISSION_DENIED, `METHOD_DISABLED`). Recovery, tracing and validation come from `server`. |
+| `internal/bootstrap` | `Run(version, serve, options...)`: logging, signals, `config.Load`, the checks of the options, then `Dependencies` (config, logger, telemetry, and what the options declare: `WithPostgres` or `WithMySQL`, `WithRedis`, `WithBroker`, `WithJobs`) with an idempotent `Close`. |
+| `internal/middleware` | Auth (`auth.NewIntrospection` + `auth.New`), mock users for local runs (`X-Mock-User-Id`), rate limits (`RateLimitPolicy`) and `blocked_methods` (PERMISSION_DENIED, `METHOD_DISABLED`). `Auth` and `Blocked` return `server` options. Recovery, tracing and validation come from `server`. |
 | `internal/services` | `Service` registers the empty `<Pascal>Service` and `Internal<Pascal>Service` on gRPC. Add `RegisterGateway` with the first REST method (see the generated README). |
 | `internal/repositories` | `Repository` (`Ping`, `Transaction`) and its gorm implementation: `ReadDB` goes to a replica outside a transaction, `WriteDB` to the primary. |
 | `internal/errors` | Service errors (`errs.New(codes.X, "REASON")`) and their messages in `langs/*.json`. |
@@ -145,7 +145,8 @@ Read the generated files; each one names the package it wires:
 - **Server.** `server.New` with the service, `errs` handler, rate limiter,
   authenticator, readiness checks (`Dependencies.Checks`) and an optional
   admin port with pprof and Prometheus `/metrics`.
-- **Telemetry.** `otelx/sdk` exports traces over OTLP only when
+- **Telemetry.** `otelx/sdk` installs the global providers, which `server`
+  uses by default. It exports traces over OTLP only when
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set, serves metrics through
   `otelx/prometheus` on the admin port, and ignores the caller's sampling
   decision.
@@ -163,7 +164,8 @@ Read the generated files; each one names the package it wires:
   `<topic>.dlq`. `LOCAL_SUBSCRIPTIONS`, `LOCAL_TOPICS` or `LOCAL_QUEUES` in
   the Makefile list what `make init-db` creates.
 - **Jobs.** `jobs/pgx` or `jobs/mysql` on gorm (insert in a transaction
-  with `InsertTx`).
+  with `InsertTx`). In `internal/scheduler`, `jobs.PeriodicFunc` adds a
+  periodic task in one call.
 - **Lint.** `.golangci.yml` holds the kitchen D5/D7 rules (depguard,
   forbidigo). Keep it when you change the project.
 
@@ -179,6 +181,15 @@ Read the generated files; each one names the package it wires:
    the first REST method, add `RegisterGateway` too.
 4. Add a rate-limit policy for it in `middleware.RateLimitPolicy` if the
    default does not fit.
+
+### Add a binary
+
+Add `cmd/<name>/main.go` that calls `bootstrap.Run` with its own `serve` and
+`options()`, declaring only what it needs. A dependency that is not declared
+is not opened, its configuration is not required and its field in
+`Dependencies` is nil. `WithJobs` also opens the database. A binary that
+serves the API adds `bootstrap.WithCheck((*config.Config).ValidateAuth)`,
+and `WithRedis` when the service has Redis.
 
 ### Read replicas
 

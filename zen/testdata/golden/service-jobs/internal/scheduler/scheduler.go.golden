@@ -7,12 +7,9 @@ import (
 	"github.com/dungnh3/kitchen/log"
 )
 
-// RegisterTasks adds the worker of every task to reg, e.g.
-// jobs.Register(reg, sendEmailWorker{logger: logger}).
+// RegisterTasks adds every task to reg. A periodic task is one call,
+// jobs.PeriodicFunc(reg, "purge_sessions", 5*time.Minute, purge); a task
+// with arguments is jobs.Register(reg, sendEmailWorker{logger: logger}).
 func RegisterTasks(reg *jobs.Registry, logger *log.Logger) error {
-	return nil
-}
-
-func PeriodicTasks() []jobs.Periodic {
 	return nil
 }

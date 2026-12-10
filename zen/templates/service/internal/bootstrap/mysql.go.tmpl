@@ -13,6 +13,10 @@ import (
 	"{% .Module %}/internal/repositories/mysql"
 )
 
+func WithMySQL() Option {
+	return func(o *options) { o.mysql = true }
+}
+
 func (d *Dependencies) openMySQL(ctx context.Context) error {
 	primary, err := d.openSQL(ctx, d.Config.MySQL)
 	if err != nil {

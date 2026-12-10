@@ -12,6 +12,10 @@ import (
 	"{% .Module %}/config"
 )
 
+func WithRedis() Option {
+	return func(o *options) { o.redis = true }
+}
+
 func openRedis(ctx context.Context, cfg config.Redis, tel *sdk.Telemetry) (redis.UniversalClient, error) {
 	rc := redisx.Config{
 		Addrs:    []string{cfg.Address},

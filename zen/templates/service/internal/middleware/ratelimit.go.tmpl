@@ -19,7 +19,7 @@ func RateLimitPolicy() (def ratelimit.Policy, methods map[string]ratelimit.Polic
 }
 
 {% if not .Redis %}// RateLimit keeps the buckets in process, per instance.
-{% end %}func RateLimit(deps *bootstrap.Dependencies, errh *errs.Handler) (*ratelimit.Limiter, error) {
+{% end %}func RateLimit(deps *bootstrap.Dependencies, errH *errs.Handler) (*ratelimit.Limiter, error) {
 	cfg := deps.Config.RateLimit
 	def, methods := RateLimitPolicy()
 	rlCfg := ratelimit.Config{
@@ -29,7 +29,7 @@ func RateLimitPolicy() (def ratelimit.Policy, methods map[string]ratelimit.Polic
 		Exempt:        cfg.Whitelist,
 		DryRun:        cfg.DryRun,
 		Disabled:      !cfg.Enabled,
-		Errors:        errh,
+		Errors:        errH,
 		Logger:        deps.Logger,
 		MeterProvider: deps.Telemetry.MeterProvider(),
 	}

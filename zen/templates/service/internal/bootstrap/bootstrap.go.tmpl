@@ -59,10 +59,67 @@ type Dependencies struct {
 	closeErr  error
 }
 
-// Run sets up logging, loads and checks the configuration, opens the
+// Option declares what a binary needs. A dependency that is not declared is
+// not opened, its configuration is not checked and its field stays nil.
+type Option func(*options)
+
+type options struct {
+	checks []func(*config.Config) error
+{%- if .SQL %}
+	{% .StoreDir %} bool
+{%- end %}
+{%- if .Redis %}
+	redis bool
+{%- end %}
+{%- if .PubSub %}
+	broker bool
+{%- end %}
+{%- if .Jobs %}
+	jobs bool
+{%- end %}
+}
+
+// WithCheck adds a configuration check that runs before anything is opened.
+func WithCheck(check func(*config.Config) error) Option {
+	return func(o *options) { o.checks = append(o.checks, check) }
+}
+
+func (o *options) validate(cfg *config.Config) error {
+	var errs []error
+	for _, check := range o.checks {
+		errs = append(errs, check(cfg))
+	}
+{%- if .SQL %}
+	if o.{% .StoreDir %} {
+		errs = append(errs, cfg.Validate{% .DBName %}())
+	}
+{%- end %}
+{%- if .Redis %}
+	if o.redis {
+		errs = append(errs, cfg.ValidateRedis())
+	}
+{%- end %}
+{%- if or .GCP .Kafka %}
+	if o.broker {
+		errs = append(errs, cfg.ValidatePubSub())
+	}
+{%- end %}
+{%- if .Jobs %}
+	if o.jobs {
+		errs = append(errs, cfg.ValidateJobs())
+	}
+{%- end %}
+	return errors.Join(errs...)
+}
+
+// Run sets up logging, loads and checks the configuration, opens the declared
 // dependencies and calls fn with a context cancelled by SIGINT or SIGTERM.
-// check may be nil.
-func Run(version string, check func(*config.Config) error, fn func(context.Context, *Dependencies) error) (err error) {
+func Run(version string, fn func(context.Context, *Dependencies) error, opts ...Option) (err error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	logOpts, logErr := log.OptionsFromEnv()
 	logger, err := log.Setup(logOpts)
 	if err != nil {
@@ -79,13 +136,11 @@ func Run(version string, check func(*config.Config) error, fn func(context.Conte
 	if err != nil {
 		return err
 	}
-	if check != nil {
-		if err := check(cfg); err != nil {
-			return fmt.Errorf("config: %w", err)
-		}
+	if err := o.validate(cfg); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 
-	deps, err := open(ctx, cfg, logger, version)
+	deps, err := open(ctx, cfg, logger, version{% if or .SQL .Redis .PubSub .Jobs %}, o{% end %})
 	if err != nil {
 		return err
 	}
@@ -93,8 +148,9 @@ func Run(version string, check func(*config.Config) error, fn func(context.Conte
 	return fn(ctx, deps)
 }
 
-// open opens every dependency. On error, the ones already opened are closed.
-func open(ctx context.Context, cfg *config.Config, logger *log.Logger, version string) (d *Dependencies, err error) {
+// open opens the declared dependencies. On error, the ones already opened are
+// closed.
+func open(ctx context.Context, cfg *config.Config, logger *log.Logger, version string{% if or .SQL .Redis .PubSub .Jobs %}, o options{% end %}) (d *Dependencies, err error) {
 	d = &Dependencies{Config: cfg, Logger: logger, Version: version, Registry: prometheus.NewRegistry()}
 	defer func() {
 		if err != nil {
@@ -108,28 +164,36 @@ func open(ctx context.Context, cfg *config.Config, logger *log.Logger, version s
 	d.onClose(d.Telemetry.Shutdown)
 {%- if .SQL %}
 
-	if err := d.open{% .DBName %}(ctx); err != nil {
-		return d, err
+	if o.{% .StoreDir %} {
+		if err := d.open{% .DBName %}(ctx); err != nil {
+			return d, err
+		}
 	}
 {%- end %}
 {%- if .Redis %}
 
-	if d.Redis, err = openRedis(ctx, cfg.Redis, d.Telemetry); err != nil {
-		return d, err
+	if o.redis {
+		if d.Redis, err = openRedis(ctx, cfg.Redis, d.Telemetry); err != nil {
+			return d, err
+		}
+		d.onClose(func(context.Context) error { return d.Redis.Close() })
 	}
-	d.onClose(func(context.Context) error { return d.Redis.Close() })
 {%- end %}
 {%- if .PubSub %}
 
-	if d.Broker, err = d.openBroker(ctx); err != nil {
-		return d, fmt.Errorf("broker: %w", err)
+	if o.broker {
+		if d.Broker, err = d.openBroker(ctx); err != nil {
+			return d, fmt.Errorf("broker: %w", err)
+		}
+		d.onClose(d.Broker.Close)
 	}
-	d.onClose(d.Broker.Close)
 {%- end %}
 {%- if .Jobs %}
 
-	if d.Jobs, err = d.newJobs(); err != nil {
-		return d, fmt.Errorf("jobs: %w", err)
+	if o.jobs {
+		if d.Jobs, err = d.newJobs(); err != nil {
+			return d, fmt.Errorf("jobs: %w", err)
+		}
 	}
 {%- end %}
 	return d, nil
@@ -182,14 +246,18 @@ func (d *Dependencies) Close(ctx context.Context) error {
 
 func (d *Dependencies) Checks() []server.Check {
 {%- if or .SQL .Redis %}
-	return []server.Check{
+	var checks []server.Check
 {%- if .SQL %}
-		{Name: "{% .StoreDir %}", Func: d.Repository.Ping},
+	if d.Repository != nil {
+		checks = append(checks, server.Check{Name: "{% .StoreDir %}", Func: d.Repository.Ping})
+	}
 {%- end %}
 {%- if .Redis %}
-		{Name: "redis", Func: func(ctx context.Context) error { return d.Redis.Ping(ctx).Err() }},
-{%- end %}
+	if d.Redis != nil {
+		checks = append(checks, server.Check{Name: "redis", Func: func(ctx context.Context) error { return d.Redis.Ping(ctx).Err() }})
 	}
+{%- end %}
+	return checks
 {%- else %}
 	return nil
 {%- end %}

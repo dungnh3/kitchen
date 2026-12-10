@@ -3,6 +3,7 @@
 package middleware
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/dungnh3/kitchen/auth"
@@ -15,15 +16,17 @@ import (
 // PublicMethods skip authentication and rate limits.
 func PublicMethods() []string { return []string{"/grpc.health.v1.Health/"} }
 
-// Auth requires an RFC 7662 bearer token on every method except
-// PublicMethods. It returns nil when auth.disabled, or the mock-user
-// authenticator with auth.mock_users too.
-func Auth(deps *bootstrap.Dependencies, errh *errs.Handler) (authn server.Authenticator, closeFn func(), err error) {
+// Auth returns the server options that require an RFC 7662 bearer token on
+// every method except PublicMethods. With auth.disabled there is no check,
+// and with auth.mock_users too the caller is the mock-user header.
+func Auth(ctx context.Context, deps *bootstrap.Dependencies, errH *errs.Handler) (opts []server.Option, closeFn func(), err error) {
 	cfg := deps.Config.Auth
 	switch {
 	case cfg.Disabled && cfg.MockUsers:
-		return mockUsers{}, func() {}, nil
+		deps.Logger.WarnContext(ctx, "authentication is disabled: the caller is the "+HeaderMockUserID+" header")
+		return []server.Option{server.WithAuth(mockUsers{}), server.WithForwardHeaders(HeaderMockUserID)}, func() {}, nil
 	case cfg.Disabled:
+		deps.Logger.WarnContext(ctx, "authentication is disabled: every caller is anonymous")
 		return nil, func() {}, nil
 	}
 	in, err := auth.NewIntrospection(auth.IntrospectionConfig{
@@ -43,7 +46,7 @@ func Auth(deps *bootstrap.Dependencies, errh *errs.Handler) (authn server.Authen
 		Opaque:        in,
 		Audience:      cfg.Audience,
 		Public:        PublicMethods(),
-		WriteError:    errh.WriteHTTP,
+		WriteError:    errH.WriteHTTP,
 		Logger:        deps.Logger,
 		MeterProvider: deps.Telemetry.MeterProvider(),
 	})
@@ -51,5 +54,5 @@ func Auth(deps *bootstrap.Dependencies, errh *errs.Handler) (authn server.Authen
 		in.Close()
 		return nil, nil, fmt.Errorf("auth: %w", err)
 	}
-	return a, in.Close, nil
+	return []server.Option{server.WithAuth(a), server.WithUserIDFrom(auth.SubjectFromContext)}, in.Close, nil
 }

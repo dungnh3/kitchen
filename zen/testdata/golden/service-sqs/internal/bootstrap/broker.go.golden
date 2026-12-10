@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -13,6 +14,10 @@ import (
 type Broker interface {
 	pubsub.Publisher
 	Source(queueURL string) (pubsub.Source, error)
+}
+
+func WithBroker() Option {
+	return func(o *options) { o.broker = true }
 }
 
 type sqsBroker struct {
@@ -43,6 +48,9 @@ func (b *sqsBroker) Source(queueURL string) (pubsub.Source, error) {
 // Subscribe returns the runner that consumes queueURL with h. Brokers
 // deliver at least once, so h must be idempotent.
 func (d *Dependencies) Subscribe(queueURL string, h pubsub.Handler, opts ...pubsub.Option) (func(context.Context) error, error) {
+	if d.Broker == nil {
+		return nil, errors.New("subscribe: declare bootstrap.WithBroker()")
+	}
 	src, err := d.Broker.Source(queueURL)
 	if err != nil {
 		return nil, err

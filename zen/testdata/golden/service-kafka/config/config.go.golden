@@ -147,6 +147,13 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("blocked_methods: %q is not a gRPC full method name (/package.Service/Method)", m))
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// The checks below run only for the binaries that declare the dependency.
+
+func (c *Config) ValidatePubSub() error {
+	var errs []error
 	if len(c.PubSub.Brokers) == 0 {
 		errs = append(errs, errors.New("pubsub.brokers is required"))
 	}

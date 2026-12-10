@@ -239,23 +239,11 @@ import (
 	"github.com/dungnh3/kitchen/log"
 )
 
-type e2eTask struct{}
-
-func (e2eTask) Kind() string { return "e2e" }
-
-type e2eWorker struct{ logger *log.Logger }
-
-func (w e2eWorker) Work(ctx context.Context, _ *jobs.Job[e2eTask]) error {
-	w.logger.InfoContext(ctx, "e2e task ran")
-	return nil
-}
-
 func RegisterTasks(reg *jobs.Registry, logger *log.Logger) error {
-	return jobs.Register(reg, e2eWorker{logger: logger})
-}
-
-func PeriodicTasks() []jobs.Periodic {
-	return []jobs.Periodic{jobs.Every(time.Second, func() jobs.Args { return e2eTask{} })}
+	return jobs.PeriodicFunc(reg, "e2e", time.Second, func(ctx context.Context) error {
+		logger.InfoContext(ctx, "e2e task ran")
+		return nil
+	})
 }
 `)
 	}

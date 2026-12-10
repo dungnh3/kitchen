@@ -13,6 +13,10 @@ import (
 	"github.com/acme/billing/internal/repositories/postgres"
 )
 
+func WithPostgres() Option {
+	return func(o *options) { o.postgres = true }
+}
+
 func (d *Dependencies) openPostgres(ctx context.Context) error {
 	primary, err := d.openPool(ctx, d.Config.Postgres)
 	if err != nil {

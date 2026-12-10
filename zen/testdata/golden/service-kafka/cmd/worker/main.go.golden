@@ -15,13 +15,19 @@ import (
 var version = "dev"
 
 func main() {
-	if err := bootstrap.Run(version, nil, work); err != nil {
+	if err := bootstrap.Run(version, serve, options()...); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func work(ctx context.Context, deps *bootstrap.Dependencies) error {
+func options() []bootstrap.Option {
+	return []bootstrap.Option{
+		bootstrap.WithBroker(),
+	}
+}
+
+func serve(ctx context.Context, deps *bootstrap.Dependencies) error {
 	var runners []func(context.Context) error
 
 	if len(runners) == 0 {

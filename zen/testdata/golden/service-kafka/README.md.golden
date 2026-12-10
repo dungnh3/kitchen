@@ -18,6 +18,12 @@ A gRPC + REST service built on [kitchen](https://github.com/dungnh3/kitchen).
 | `internal/models` | gorm models and events |
 | `deploy/docker` | The Dockerfile |
 
+## Dependencies
+
+Each binary lists what it needs in `options()` of its `main.go` (the
+`bootstrap.With...` options). Only those are opened and have their
+configuration checked; the rest stay nil in `deps`.
+
 ## Run it locally
 
 ```bash

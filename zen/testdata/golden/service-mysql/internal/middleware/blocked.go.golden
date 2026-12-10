@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/dungnh3/kitchen/server"
 	"google.golang.org/grpc"
 
 	xerr "github.com/acme/shop/internal/errors"
@@ -11,7 +12,10 @@ import (
 
 // Blocked answers xerr.ErrMethodDisabled for methods. It runs after
 // authentication, so an anonymous caller still gets UNAUTHENTICATED.
-func Blocked(methods []string) (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
+func Blocked(methods []string) []server.Option {
+	if len(methods) == 0 {
+		return nil
+	}
 	blocked := func(method string) bool { return slices.Contains(methods, method) }
 	unary := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if blocked(info.FullMethod) {
@@ -25,5 +29,5 @@ func Blocked(methods []string) (grpc.UnaryServerInterceptor, grpc.StreamServerIn
 		}
 		return handler(srv, ss)
 	}
-	return unary, stream
+	return []server.Option{server.WithUnaryInterceptors(unary), server.WithStreamInterceptors(stream)}
 }

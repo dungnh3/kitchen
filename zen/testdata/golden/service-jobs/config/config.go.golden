@@ -158,14 +158,24 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("blocked_methods: %q is not a gRPC full method name (/package.Service/Method)", m))
 		}
 	}
-	errs = append(errs, c.Postgres.validate("postgres"))
+	return errors.Join(errs...)
+}
+
+// The checks below run only for the binaries that declare the dependency.
+
+func (c *Config) ValidatePostgres() error {
+	errs := []error{c.Postgres.validate("postgres")}
 	for i, r := range c.Replicas {
 		errs = append(errs, r.validate(fmt.Sprintf("replicas[%d]", i)))
 	}
-	if c.Jobs.Workers < 1 {
-		errs = append(errs, errors.New("jobs.workers must be at least 1"))
-	}
 	return errors.Join(errs...)
+}
+
+func (c *Config) ValidateJobs() error {
+	if c.Jobs.Workers < 1 {
+		return errors.New("jobs.workers must be at least 1")
+	}
+	return nil
 }
 
 func (p Postgres) validate(key string) error {

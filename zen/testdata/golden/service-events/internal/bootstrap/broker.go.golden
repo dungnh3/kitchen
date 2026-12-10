@@ -14,6 +14,10 @@ type Broker interface {
 	Source(subscription string) (pubsub.Source, error)
 }
 
+func WithBroker() Option {
+	return func(o *options) { o.broker = true }
+}
+
 type gcpBroker struct {
 	*gcp.Publisher
 	client *gpubsub.Client
@@ -47,6 +51,9 @@ func (b *gcpBroker) Close(ctx context.Context) error {
 // Subscribe returns the runner that consumes subscription with h. Brokers
 // deliver at least once, so h must be idempotent.
 func (d *Dependencies) Subscribe(subscription string, h pubsub.Handler, opts ...pubsub.Option) (func(context.Context) error, error) {
+	if d.Broker == nil {
+		return nil, errors.New("subscribe: declare bootstrap.WithBroker()")
+	}
 	src, err := d.Broker.Source(subscription)
 	if err != nil {
 		return nil, err
