@@ -153,6 +153,7 @@ every caller follows.
 | Messaging | `pubsub` (+ `gcp`, `sqs`, `kafka`, `outbox`, `outbox/pgx`, `reply/redis`) | cloud pubsub, SQS, franz-go | those SDKs, other Kafka clients, watermill |
 | Background jobs | `jobs` (+ `jobs/pgx`, `jobs/mysql`, `jobs/jobstest`) | | River, asynq, machinery, gocraft/work, gue |
 | Webhooks: sign, verify, receive, deliver | `webhook` (+ `webhook/delivery` on `jobs` and `httpx`) | stdlib crypto | standard-webhooks and svix libraries; hand-rolled HMAC webhook signatures |
+| Encryption at rest (PII, third-party tokens), hashing of issued secrets (API keys, tokens) | `secretbox` (design: `docs/design/secretbox.md`) | stdlib AES-256-GCM, HKDF, HMAC-SHA256 | `crypto/aes`, `crypto/cipher`; x/crypto nacl/secretbox, chacha20poly1305; Tink; hand-rolled field encryption or token hashing |
 | Object storage | `objstore` (+ `gcs`, `s3`) | GCS, S3 SDKs | those SDKs, gocloud.dev |
 | PostgreSQL | `pgx` (`pgx.Open`, + `pgx/gorm`, read replicas through `pgx/gorm` `Options.Replicas`); import jackc/pgx as `jpgx` next to it | jackc/pgx v5, gorm dbresolver | `pgxpool.New`/`NewWithConfig`, jackc `pgx.Connect`, `sql.Open`, lib/pq, gorm postgres driver, gorm dbresolver |
 | MySQL | `mysqlx` (`mysqlx.Open`, + `mysqlx/gorm`, read replicas through `mysqlx/gorm` `Options.Replicas`) | go-sql-driver, gorm dbresolver | go-sql-driver/mysql, gorm mysql driver, `sql.Open`, gorm dbresolver |
