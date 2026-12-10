@@ -67,6 +67,7 @@ and do not call the library behind it.
 | Messaging | `pubsub` |
 | Background jobs | `jobs` |
 | Webhooks (sign, verify, deliver) | `webhook` |
+| Pagination (page tokens) | `pagination` |
 | Object storage | `objstore` |
 | PostgreSQL / MySQL / MongoDB | `pgx` / `mysqlx` / `mongox` |
 | Migrations | `migrate` |
