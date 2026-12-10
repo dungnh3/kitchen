@@ -91,7 +91,7 @@ from 1s to 1h, a 1 minute timeout per attempt, a 30s lease, clean-up after
 | `WithShutdownTimeout(d)` | 30s | jobs take longer to finish at deploy |
 | `WithPollInterval(d)` | 1s | a job inserted by another process must start sooner (a client wakes its own workers on insert) |
 | `WithRetention(done, dead)` | 24h, 7d | you keep history longer or shorter |
-| `WithPeriodic(Every(d, newArgs))` | none | recurring work |
+| `WithPeriodic(Every(d, newArgs))` | none | recurring work with arguments (without them, use `PeriodicFunc`) |
 | `WithLogger`, `WithTracerProvider`, `WithMeterProvider`, `WithPropagator` | `log.Default()`, OTel globals | tests or custom wiring |
 
 Per-job options go in `InsertOpts` (or on the args, by implementing
@@ -156,6 +156,17 @@ For plain isolation or concurrency limits, queues in one table are cheaper.
 job once-per-key for the retention period.
 
 ### Periodic jobs
+
+For a task without arguments, one call registers it and schedules it; every
+client built with the registry runs the schedule:
+
+```go
+err := jobs.PeriodicFunc(reg, "purge_sessions", 5*time.Minute, purgeSessions)
+```
+
+The kind is stored in the rows, so keep it stable. The run has the client's
+job timeout and insert defaults. For arguments, a timeout of its own or other
+insert options, use `Register` and `Every`.
 
 `jobs.Every(d, newArgs)` runs at every multiple of `d` counted from the Unix
 epoch: `24*time.Hour` is 00:00 UTC. Every replica inserts the next slot's

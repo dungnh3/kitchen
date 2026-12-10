@@ -229,6 +229,10 @@ accepts a driver that implements `Waker` and `Listener`.
   `SKIP LOCKED` (PostgreSQL) or a locking `SELECT` first (MySQL), repeated
   while a batch is full.
 
+`jobs.PeriodicFunc(reg, kind, interval, fn)` (2026-12) registers a task
+without arguments and its schedule in one call; the registry carries the
+schedule to every client built with it.
+
 ## 6. Telemetry and logs
 
 - A span per insert (producer) and per execution (consumer,

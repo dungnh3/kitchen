@@ -50,6 +50,7 @@ func NewClient[TTx any](drv Driver[TTx], opts ...Option) (*Client[TTx], error) {
 	c := &Client[TTx]{drv: drv, o: o, log: log.OrDefault(o.logger), tel: newTelemetry(&o), running: map[int64]runningJob{}}
 	if o.registry != nil {
 		c.kinds = o.registry.Kinds()
+		c.o.periodic = append(c.o.periodic, o.registry.schedules()...)
 	}
 	return c, nil
 }

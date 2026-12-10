@@ -14,8 +14,9 @@ import (
 // [Register]; a [Client] only claims the kinds in its registry, so a job
 // enqueued by a newer deploy waits instead of failing on an older worker.
 type Registry struct {
-	mu      sync.RWMutex
-	entries map[string]*entry
+	mu       sync.RWMutex
+	entries  map[string]*entry
+	periodic []Periodic // from PeriodicFunc
 }
 
 type entry struct {
@@ -51,11 +52,51 @@ func Register[T Args](r *Registry, w Worker[T]) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, dup := r.entries[kind]; dup {
-		return fmt.Errorf("jobs: kind %q already registered", kind)
+	return r.add(e)
+}
+
+// add stores e. r.mu is held.
+func (r *Registry) add(e *entry) error {
+	if _, dup := r.entries[e.kind]; dup {
+		return fmt.Errorf("jobs: kind %q already registered", e.kind)
 	}
-	r.entries[kind] = e
+	r.entries[e.kind] = e
 	return nil
+}
+
+// PeriodicFunc registers fn as the worker of kind and runs it every interval
+// (at least 1 second), once across all replicas, on every [Client] built with
+// r. It is [Register] and [Every] in one call, for a task without arguments;
+// use those two for a task that needs its own timeout or insert options.
+// Call it before [NewClient].
+func PeriodicFunc(r *Registry, kind string, interval time.Duration, fn func(context.Context) error) error {
+	if r == nil || fn == nil {
+		return errors.New("jobs: nil registry or func")
+	}
+	if !kindRE.MatchString(kind) {
+		return fmt.Errorf("jobs: invalid kind %q", kind)
+	}
+	if interval < time.Second {
+		return fmt.Errorf("jobs: kind %q: interval %s is shorter than 1s", kind, interval)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.add(&entry{kind: kind, work: func(ctx context.Context, _ Row) error { return fn(ctx) }}); err != nil {
+		return err
+	}
+	r.periodic = append(r.periodic, Every(interval, func() Args { return funcArgs{kind} }))
+	return nil
+}
+
+// funcArgs are the args of a [PeriodicFunc] run: none.
+type funcArgs struct{ kind string }
+
+func (a funcArgs) Kind() string { return a.kind }
+
+func (r *Registry) schedules() []Periodic {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.periodic)
 }
 
 func (r *Registry) get(kind string) *entry {

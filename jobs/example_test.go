@@ -109,6 +109,23 @@ func ExampleCancel() {
 	// Output: cancelled - job cancelled: the user was deleted
 }
 
+func ExamplePeriodicFunc() {
+	reg := jobs.NewRegistry()
+	err := jobs.PeriodicFunc(reg, "purge_sessions", 5*time.Minute, func(context.Context) error {
+		return nil // delete the expired sessions; must be idempotent
+	})
+	if err != nil {
+		panic(err)
+	}
+	client, err := jobs.NewClient(jobstest.New(), jobs.WithRegistry(reg))
+	if err != nil {
+		panic(err)
+	}
+	_ = client // client.Run(ctx) in the worker
+	fmt.Println(reg.Kinds())
+	// Output: [purge_sessions]
+}
+
 // Report prints a report every night at 00:00 UTC, once across all replicas.
 type Report struct{}
 

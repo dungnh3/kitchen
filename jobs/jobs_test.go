@@ -669,6 +669,60 @@ func TestPeriodicRunsAreRetried(t *testing.T) {
 	})
 }
 
+func TestPeriodicFuncRunsOncePerSlotAcrossReplicas(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		drv := jobstest.New()
+		var runs atomic.Int64
+		var stops []func()
+		for range 2 {
+			reg := jobs.NewRegistry()
+			if err := jobs.PeriodicFunc(reg, "purge", time.Minute, func(context.Context) error { runs.Add(1); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			stops = append(stops, start(t, newClient(t, drv, reg)))
+		}
+		time.Sleep(3*time.Minute + 30*time.Second)
+		synctest.Wait()
+		for _, stop := range stops {
+			stop()
+		}
+		if runs.Load() != 3 {
+			t.Fatalf("runs = %d, want 3 (slots at 1m..3m)", runs.Load())
+		}
+	})
+}
+
+func TestPeriodicFuncRejects(t *testing.T) {
+	ok := func(context.Context) error { return nil }
+	reg := jobs.NewRegistry()
+	if err := jobs.PeriodicFunc(reg, "taken", time.Second, ok); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name     string
+		reg      *jobs.Registry
+		kind     string
+		interval time.Duration
+		fn       func(context.Context) error
+	}{
+		{"nil registry", nil, "a", time.Second, ok},
+		{"nil func", reg, "a", time.Second, nil},
+		{"invalid kind", reg, "has space", time.Second, ok},
+		{"short interval", reg, "a", time.Millisecond, ok},
+		{"duplicate kind", reg, "taken", time.Second, ok},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := jobs.PeriodicFunc(tc.reg, tc.kind, tc.interval, tc.fn); err == nil {
+				t.Fatal("want an error")
+			}
+		})
+	}
+	if got := reg.Kinds(); len(got) != 1 {
+		t.Fatalf("kinds = %v, want only the first", got)
+	}
+}
+
 func TestCleanupDeletesExpiredJobs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		drv := jobstest.New()
