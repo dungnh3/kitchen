@@ -3,7 +3,7 @@ module github.com/dungnh3/kitchen/otelx/sdk
 go 1.26.0
 
 require (
-	github.com/dungnh3/kitchen v0.1.0
+	github.com/dungnh3/kitchen v0.2.0
 	github.com/go-logr/logr v1.4.4
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.0
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0

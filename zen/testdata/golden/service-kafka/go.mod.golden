@@ -12,11 +12,11 @@ tool (
 )
 
 require (
-	github.com/dungnh3/kitchen v0.1.0
-	github.com/dungnh3/kitchen/auth v0.1.0
-	github.com/dungnh3/kitchen/otelx/prometheus v0.1.0
-	github.com/dungnh3/kitchen/otelx/sdk v0.1.0
-	github.com/dungnh3/kitchen/pubsub/kafka v0.1.0
+	github.com/dungnh3/kitchen v0.2.0
+	github.com/dungnh3/kitchen/auth v0.2.0
+	github.com/dungnh3/kitchen/otelx/prometheus v0.2.0
+	github.com/dungnh3/kitchen/otelx/sdk v0.2.0
+	github.com/dungnh3/kitchen/pubsub/kafka v0.2.0
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/grpc/cmd/protoc-gen-go-grpc v1.6.2

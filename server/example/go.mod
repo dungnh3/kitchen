@@ -3,10 +3,10 @@ module github.com/dungnh3/kitchen/server/example
 go 1.26.0
 
 require (
-	github.com/dungnh3/kitchen v0.1.0
-	github.com/dungnh3/kitchen/auth v0.1.0
-	github.com/dungnh3/kitchen/otelx/sdk v0.1.0
-	github.com/dungnh3/kitchen/ratelimit/redis v0.1.0
+	github.com/dungnh3/kitchen v0.2.0
+	github.com/dungnh3/kitchen/auth v0.2.0
+	github.com/dungnh3/kitchen/otelx/sdk v0.2.0
+	github.com/dungnh3/kitchen/ratelimit/redis v0.2.0
 	golang.org/x/text v0.44.0
 )
 

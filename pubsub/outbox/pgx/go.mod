@@ -3,8 +3,8 @@ module github.com/dungnh3/kitchen/pubsub/outbox/pgx
 go 1.26.0
 
 require (
-	github.com/dungnh3/kitchen v0.1.0
-	github.com/dungnh3/kitchen/pgx/gorm v0.1.0
+	github.com/dungnh3/kitchen v0.2.0
+	github.com/dungnh3/kitchen/pgx/gorm v0.2.0
 	github.com/jackc/pgx/v5 v5.13.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
@@ -15,7 +15,7 @@ require (
 require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dunglas/httpsfv v1.1.2 // indirect
-	github.com/dungnh3/kitchen/log/gormlog v0.1.0 // indirect
+	github.com/dungnh3/kitchen/log/gormlog v0.2.0 // indirect
 	github.com/exaring/otelpgx v0.13.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
