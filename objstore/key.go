@@ -6,24 +6,22 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"time"
 
-	"github.com/rs/xid"
+	"github.com/dungnh3/kitchen/ids"
 )
 
-// NewObjectKey returns "<prefix...>/<YYYYMMDD UTC>/<xid><ext>", e.g.
-// NewObjectKey(".png", "image") → "image/20251120/d4fh2s3k0lb1o0q5c7u0.png".
+// NewObjectKey returns "<prefix...>/<YYYYMMDD UTC>/<id><ext>", where id is
+// a new ids.ID (UUIDv7) and the date is its creation date, e.g.
+// NewObjectKey(".png", "image") →
+// "image/20251120/019aa0e5-6a00-7c3e-8f2b-1d4e5a6b7c8d.png".
 // ext may be given with or without the leading dot; empty ext adds none.
-// xid keys sort by creation time and are safe in URLs.
+// Keys sort by creation time and are safe in URLs.
 func NewObjectKey(ext string, prefix ...string) string {
-	return newObjectKey(time.Now(), ext, prefix...)
-}
-
-func newObjectKey(now time.Time, ext string, prefix ...string) string {
 	if ext != "" && !strings.HasPrefix(ext, ".") {
 		ext = "." + ext
 	}
-	parts := append(prefix[:len(prefix):len(prefix)], now.UTC().Format("20060102"), xid.NewWithTime(now).String()+ext)
+	id := ids.New()
+	parts := append(prefix[:len(prefix):len(prefix)], id.Time().Format("20060102"), id.String()+ext)
 	return strings.TrimPrefix(path.Join(parts...), "/")
 }
 

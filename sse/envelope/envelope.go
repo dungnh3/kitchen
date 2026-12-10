@@ -5,16 +5,15 @@
 package envelope
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/oklog/ulid/v2"
 	"google.golang.org/grpc/codes"
 
 	"github.com/dungnh3/kitchen/errs"
+	"github.com/dungnh3/kitchen/ids"
 	"github.com/dungnh3/kitchen/sse"
 )
 
@@ -32,7 +31,7 @@ var (
 // shared with browsers and consumers; changing one needs a new SchemaVersion.
 type Envelope struct {
 	SchemaVersion string          `json:"schema_version,omitempty"`
-	EventID       string          `json:"event_id"`            // ULID, required
+	EventID       string          `json:"event_id"`            // opaque, required; Builder sets an ids.ID
 	SessionID     string          `json:"session_id"`          // stream ID, required
 	TenantID      string          `json:"tenant_id,omitempty"` // optional
 	AppID         string          `json:"app_id"`              // required
@@ -125,12 +124,13 @@ func (b *Builder) WithSource(s string) *Builder { b.source = s; return b }
 // once and then cleared.
 func (b *Builder) WithEventID(id string) *Builder { b.eventID = id; return b }
 
-// Build returns an envelope with a raw JSON payload.
+// Build returns an envelope with a raw JSON payload. Its EventID is a new
+// ids.ID (UUIDv7), unless WithEventID fixed one.
 func (b *Builder) Build(eventType string, data json.RawMessage) (Envelope, error) {
 	id := b.eventID
 	b.eventID = ""
 	if id == "" {
-		id = NewULID(time.Now())
+		id = ids.New().String()
 	}
 	if data != nil && !json.Valid(data) {
 		return Envelope{}, errors.New("envelope: data is not valid JSON")
@@ -156,22 +156,4 @@ func (b *Builder) BuildJSON(eventType string, v any) (Envelope, error) {
 		return Envelope{}, fmt.Errorf("envelope: marshal data: %w", err)
 	}
 	return b.Build(eventType, raw)
-}
-
-// ulidEntropy is crypto-random and monotonic within a millisecond, so IDs
-// minted in the same millisecond still sort in creation order.
-var ulidEntropy = &ulid.LockedMonotonicReader{MonotonicReader: ulid.Monotonic(rand.Reader, 0)}
-
-// NewULID returns a 26-character ULID (oklog/ulid): 48-bit millisecond
-// time and 80 bits of crypto/rand entropy, monotonic within a millisecond,
-// lexicographically sortable by time.
-func NewULID(t time.Time) string {
-	id, err := ulid.New(ulid.Timestamp(t), ulidEntropy)
-	if err != nil { // monotonic overflow (2^80 IDs in one ms) or a clock before 1970
-		id, err = ulid.New(ulid.Timestamp(t), rand.Reader)
-		if err != nil {
-			id = ulid.Make()
-		}
-	}
-	return id.String()
 }

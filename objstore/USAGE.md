@@ -127,7 +127,9 @@ provider defaults to the global one, which `otelx/sdk` sets up; pass
 ### Keys
 
 Build keys with `NewObjectKey(ext, prefix...)`. It returns
-`<prefix>/<YYYYMMDD UTC>/<xid><ext>`: unique, sortable by time, URL-safe.
+`<prefix>/<YYYYMMDD UTC>/<id><ext>`, where `<id>` is a new `ids.ID`
+(UUIDv7, see [ids](../ids/USAGE.md)) and the date is its creation date:
+unique, sortable by time, URL-safe.
 Never build a key from a raw file name the user sent.
 `ExtensionByType` and `Category` turn a MIME type into `.png` and `image`.
 `PublicURL(base, key)` joins a CDN base and a key, escaping each segment.

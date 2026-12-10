@@ -300,6 +300,10 @@ The JSON envelope (`SchemaVersion` "v1") that agent-platform writers put in
 `Message.Data`. Build it with `envelope.NewBuilder(session, app, user)` and
 turn it into a message with `Envelope.Message()`. `envelope.NewEncoder` keeps
 today's browser wire and unwraps `stream.token` envelopes to plain text.
+The builder sets `event_id` to a new `ids.ID` (UUIDv7, see
+[ids](../ids/USAGE.md)); `WithEventID` fixes it for one event, for example
+to replay a stored event. Treat `event_id` as an opaque string: older
+events carry ULIDs.
 
 ### sse/aisdk
 
@@ -423,4 +427,6 @@ ack and dead-letter failures.
 ## Migrating from the old kitchen
 
 The key layout, the end sentinel and the API changed; migrate a stream family
-at a time. See [docs/migration/sse.md](../docs/migration/sse.md).
+at a time. See [docs/migration/sse.md](../docs/migration/sse.md). Envelope
+`event_id` changed from ULID to UUIDv7: see
+[docs/migration/ids.md](../docs/migration/ids.md).

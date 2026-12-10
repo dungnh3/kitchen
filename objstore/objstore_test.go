@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/dungnh3/kitchen/errs"
+	"github.com/dungnh3/kitchen/ids"
 	"github.com/dungnh3/kitchen/objstore"
 	"github.com/dungnh3/kitchen/objstore/memstore"
 )
@@ -62,14 +63,38 @@ func TestPutAbortsOnReadError(t *testing.T) {
 }
 
 func TestNewObjectKey(t *testing.T) {
-	re := regexp.MustCompile(`^image/avatar/\d{8}/[0-9a-v]{20}\.png$`)
-	for _, ext := range []string{".png", "png"} {
-		if k := objstore.NewObjectKey(ext, "image", "avatar"); !re.MatchString(k) {
-			t.Errorf("NewObjectKey(%q) = %q", ext, k)
-		}
+	const uuid = `[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`
+	tests := []struct {
+		name, ext string
+		prefix    []string
+		re        string
+	}{
+		{"dotted ext", ".png", []string{"image", "avatar"}, `^image/avatar/(\d{8})/(` + uuid + `)\.png$`},
+		{"bare ext", "png", []string{"image", "avatar"}, `^image/avatar/(\d{8})/(` + uuid + `)\.png$`},
+		{"no prefix, no ext", "", nil, `^(\d{8})/(` + uuid + `)$`},
 	}
-	if k := objstore.NewObjectKey(""); !regexp.MustCompile(`^\d{8}/[0-9a-v]{20}$`).MatchString(k) {
-		t.Errorf("NewObjectKey no prefix = %q", k)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k := objstore.NewObjectKey(tt.ext, tt.prefix...)
+			m := regexp.MustCompile(tt.re).FindStringSubmatch(k)
+			if m == nil {
+				t.Fatalf("NewObjectKey = %q", k)
+			}
+			id, err := ids.Parse(m[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if day := id.Time().Format("20060102"); day != m[1] {
+				t.Fatalf("date %s does not match the ID's date %s", m[1], day)
+			}
+			if err := objstore.ValidKey(k); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	a, b := objstore.NewObjectKey(".png", "x"), objstore.NewObjectKey(".png", "x")
+	if a >= b {
+		t.Fatalf("keys not increasing: %s then %s", a, b)
 	}
 }
 
