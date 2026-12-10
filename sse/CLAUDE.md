@@ -27,7 +27,9 @@ connection matter more than features.
 Browsers and the agent platform depend on these:
 
 - the SSE event framing;
-- `envelope` with `SchemaVersion` "v1";
+- `envelope` with `SchemaVersion` "v1". `Builder` sets `event_id` from
+  `ids.New()` (UUIDv7); consumers treat it as opaque, and `WithEventID`
+  accepts any non-empty string so stored ULIDs replay unchanged;
 - the `aisdk` encoder, which follows the Vercel AI SDK UI stream protocol.
 
 A breaking change needs a new version and a note in `docs/migration/sse.md`.
