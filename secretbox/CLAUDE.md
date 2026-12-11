@@ -28,8 +28,9 @@ lives in databases for years, so the byte format is a contract. Read
   they never panic. Never relax a check to make a test pass.
 - **Stdlib crypto only.** `crypto/aes`, `cipher.NewGCMWithRandomNonce`,
   `crypto/hkdf`, `crypto/hmac`. No hand-rolled nonces or constructions, and
-  no new crypto dependency without asking the owner. This package is the
-  only one allowed `crypto/aes` / `crypto/cipher` (D7 depguard).
+  no new crypto dependency without asking the owner. Only this package
+  and `pagination` (its own frozen page-token format, owner decision
+  2026-12-11) may import `crypto/aes` / `crypto/cipher` (D7 depguard).
 - **Not for passwords.** `Hasher` is HMAC with a pepper: for verifying
   high-entropy tokens, and for blind indexes with their own pepper. A
   password hash is a separate concern: ask first.

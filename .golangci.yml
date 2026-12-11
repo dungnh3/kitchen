@@ -290,9 +290,10 @@ linters:
             - pkg: github.com/confluentinc/confluent-kafka-go
               desc: "D7 messaging: kitchen/pubsub/kafka"
         # Field encryption and secret hashing go through kitchen/secretbox
-        # (AES-256-GCM, key IDs for rotation, required AAD).
+        # (AES-256-GCM, key IDs for rotation, required AAD). pagination is exempt:
+        # its page tokens are a separate frozen wire format (see docs/decisions.md D7).
         d7-secretbox:
-          files: ["$all", "!**/secretbox/**", "!$test"]
+          files: ["$all", "!**/secretbox/**", "!**/pagination/**", "!$test"]
           deny:
             - pkg: crypto/aes
               desc: "D7 encryption at rest: kitchen/secretbox (Box.Seal/Open)"
