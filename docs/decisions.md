@@ -154,6 +154,7 @@ every caller follows.
 | Messaging | `pubsub` (+ `gcp`, `sqs`, `kafka`, `outbox`, `outbox/pgx`, `reply/redis`) | cloud pubsub, SQS, franz-go | those SDKs, other Kafka clients, watermill |
 | Background jobs | `jobs` (+ `jobs/pgx`, `jobs/mysql`, `jobs/jobstest`) | | River, asynq, machinery, gocraft/work, gue |
 | Webhooks: sign, verify, receive, deliver | `webhook` (+ `webhook/delivery` on `jobs` and `httpx`) | stdlib crypto | standard-webhooks and svix libraries; hand-rolled HMAC webhook signatures |
+| List pagination: page tokens, page size, keyset cursors (AIP-158) | `pagination` | stdlib crypto (AES-256-GCM, HKDF) | gorm-cursor-paginator, morkid/paginate, go-paginator; hand-rolled page tokens, offset paging in list APIs |
 | Object storage | `objstore` (+ `gcs`, `s3`) | GCS, S3 SDKs | those SDKs, gocloud.dev |
 | PostgreSQL | `pgx` (`pgx.Open`, + `pgx/gorm`, read replicas through `pgx/gorm` `Options.Replicas`); import jackc/pgx as `jpgx` next to it | jackc/pgx v5, gorm dbresolver | `pgxpool.New`/`NewWithConfig`, jackc `pgx.Connect`, `sql.Open`, lib/pq, gorm postgres driver, gorm dbresolver |
 | MySQL | `mysqlx` (`mysqlx.Open`, + `mysqlx/gorm`, read replicas through `mysqlx/gorm` `Options.Replicas`) | go-sql-driver, gorm dbresolver | go-sql-driver/mysql, gorm mysql driver, `sql.Open`, gorm dbresolver |
