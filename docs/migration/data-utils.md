@@ -258,9 +258,10 @@ Behaviour changes (2026-11-21 review):
 - `objstore.Instrument(b)` adds tracing.
 - New `objstore/s3` for AWS S3 and compatible stores.
 
-Key layout is the same (`<prefix>/<YYYYMMDD UTC>/<xid><ext>`)
-but uses `path.Join` on every OS; `image/jpeg` maps to `.jpg` (was `.jpeg`);
-CDN URLs are escaped; `Close` closes the client created by `Open`; tests can use
+Key layout keeps the old shape `<prefix>/<YYYYMMDD UTC>/<id><ext>`. The
+`<id>` segment changed from an xid to a UUIDv7 when `ids` landed (see
+[ids.md](ids.md)). Keys are built with `path.Join` on every OS;
+`image/jpeg` maps to `.jpg` (was `.jpeg`); CDN URLs are escaped; `Close` closes the client created by `Open`; tests can use
 `objstore/memstore`.
 
 ## utils → stdlib, samber/lo, timex

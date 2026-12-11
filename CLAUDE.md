@@ -53,6 +53,7 @@ and do not call the library behind it.
 | Logging | `log` |
 | Errors | `errs` |
 | Request metadata | `context` (import as `xcontext`) |
+| IDs | `ids` |
 | i18n | `i18n` |
 | Telemetry | `otelx` |
 | HTTP client | `httpx` |

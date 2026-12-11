@@ -24,7 +24,7 @@ on 2026-11-20.
 sse/                 module github.com/dungnh3/kitchen/sse (go 1.26.0)
 ├── sse              wire Event/AppendEvent, Message, Encoder, Server (Admit/Serve/Shutdown),
 │                    Transform, lifecycle event types; stdlib + OTel API only
-├── envelope         Envelope JSON, Builder, ULID ids, Encoder (token unwrap),
+├── envelope         Envelope JSON, Builder (ids.ID event ids), Encoder (token unwrap),
 │                    ContextValidator transform
 ├── aisdk            Encoder for the Vercel AI SDK UI message stream (v1 header)
 ├── redisbus         Keyspace (bucketed hash tags), Producer (Append/End + outbox leg),
@@ -35,8 +35,8 @@ sse/                 module github.com/dungnh3/kitchen/sse (go 1.26.0)
 
 Dependencies: `github.com/redis/go-redis/v9` v9.23.0, `go.opentelemetry.io/otel`
 (+`/metric`) v1.47.0, tests: `github.com/alicebob/miniredis/v2` v2.40.0,
-`go.uber.org/goleak` v1.3.0, `github.com/oklog/ulid/v2` v2.1.2 and the kitchen
-core module (`errs`, `server`, `pubsub`, `timex`). **No GCP SDK and no
+`go.uber.org/goleak` v1.3.0 and the kitchen
+core module (`errs`, `ids`, `server`, `pubsub`, `timex`). **No GCP SDK and no
 Prometheus client.** The relay publishes with kitchen `pubsub.Publisher`
 (revised 2026-11-21, group-3 review; the interim local interface is gone).
 
@@ -282,7 +282,7 @@ the option that is best for the system and for security. These are those picks.
 | 23 | Shutdown sends no terminal event, only closes | old `TerminalEvent: stream.cancelled` | + browsers reconnect and resume on another pod during a rolling deploy; − clients that waited for `cancelled` see a reconnect instead |
 | 24 | `Last-Event-ID` must be `<ms>-<seq>` (or `0`), ≤ 41 bytes, else 400 | pass through | + closes the injection path into XREAD (review §11); − malformed clients get 400 |
 | 25 | Telemetry via OTel metrics, drop `metrics/` (Prometheus) and `promhooks` | keep Prometheus hooks | + D5; services export via the OTel Prometheus exporter; − metric names change, dashboards must be updated |
-| 26 | ULIDs from `oklog/ulid/v2` with crypto/rand monotonic entropy (owner, 2026-11-21, reuse rule; was a built-in generator) | built-in | + standard library, monotonic within a ms; − one small dependency |
+| 26 | ~~ULIDs from `oklog/ulid/v2` with crypto/rand monotonic entropy (owner, 2026-11-21, reuse rule; was a built-in generator)~~ **Superseded (owner, 2026-12-10):** event ids are `ids.ID` UUIDv7 (`docs/design/ids.md` I3) | built-in | + standard library, monotonic within a ms; − one small dependency |
 | 27 | Wake key per reader to interrupt `XREAD BLOCK` | short block only; `CLIENT UNBLOCK` | + new streams get live data immediately, Cluster-safe; − one tiny write per registration |
 | 28 | Entry fields stay `type`/`data` (+`stream` on outbox) | rename | + readable in redis-cli, outbox entries look like before; − none |
 | 29 | `Serve` writes `stream.done` once, skipping it if the writer already sent one | always write | + fixes the duplicate `stream.done` seen with nexus; − encoders keep a little state |

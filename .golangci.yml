@@ -134,6 +134,28 @@ linters:
               desc: "D7 collections: slices, maps, or github.com/samber/lo"
             - pkg: github.com/elliotchance/pie
               desc: "D7 collections: slices, maps, or github.com/samber/lo"
+            - pkg: github.com/rs/xid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/oklog/ulid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/gofrs/uuid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/satori/go.uuid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/segmentio/ksuid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/lithammer/shortuuid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/teris-io/shortid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/matoous/go-nanoid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/jaevor/go-nanoid
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/sony/sonyflake
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
+            - pkg: github.com/bwmarrin/snowflake
+              desc: "D7 IDs: kitchen/ids (UUIDv7)"
         d7-httpx:
           files: ["$all", "!**/httpx/**", "!$test"]
           deny:
@@ -237,6 +259,15 @@ linters:
               desc: "D7 object storage: kitchen/objstore/gcs"
             - pkg: github.com/aws/aws-sdk-go-v2/service/s3
               desc: "D7 object storage: kitchen/objstore/s3"
+        # ids wraps google/uuid until kitchen moves to Go 1.27, whose stdlib
+        # uuid package then replaces it inside ids only.
+        d7-ids:
+          files: ["$all", "!**/ids/**", "!$test"]
+          deny:
+            - pkg: github.com/google/uuid
+              desc: "D7 IDs: kitchen/ids (ids.New, ids.Parse)"
+            - pkg: uuid$
+              desc: "D7 IDs: kitchen/ids (ids.New, ids.Parse)"
         d7-pubsub:
           files: ["$all", "!**/pubsub/**", "!$test"]
           deny:

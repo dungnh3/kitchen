@@ -188,7 +188,13 @@ Each item below was a defect or a risky behaviour in the old module
     returns `*pubsub.Message` (`Key` instead of `OrderingKey`). Errors marked
     `pubsub.Permanent` are Poison by default.
 26. **ULIDs** come from `oklog/ulid/v2` (same 26-character format), now
-    monotonic within a millisecond.
+    monotonic within a millisecond. *Superseded:* `Builder` now sets
+    `event_id` to a UUIDv7 from `ids` and `NewULID` is gone; see
+    [ids.md](ids.md). Removing an exported symbol is a breaking API change,
+    so release it as a minor version (every module shares one version:
+    `make bump BUMP=minor`, then `make tag BUMP=minor`, giving
+    `sse/v0.3.0` after `sse/v0.2.0`). Follow D1 order: core with `ids` is
+    tagged before `sse`, and `sse/go.mod` must require that core version.
 27. **aisdk** `NewEncoderWith(aisdk.Options{Map: ...})` maps service event
     types to AI SDK parts (reasoning, tool calls, steps); unmapped types stay
     `data-<type>`.

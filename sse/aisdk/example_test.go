@@ -25,7 +25,7 @@ func ExampleNewEncoderWith() {
 	}})
 	opts := sse.ServeOptions{Encoder: factory}
 
-	e, _ := envelope.NewBuilder("run_1", "chat", "user_1").WithEventID("01JD3BHZG0AAAAAAAAAAAAAAAA").
+	e, _ := envelope.NewBuilder("run_1", "chat", "user_1").WithEventID("0193b8a2-7c4e-7d3a-9f1e-2b6c8d0e4f5a").
 		BuildJSON("agent.tool_call", map[string]any{"ID": "call_1", "Name": "search", "Args": map[string]string{"q": "go"}})
 	m, _ := e.Message()
 	m.ID = "1732089600000-0"
@@ -33,6 +33,6 @@ func ExampleNewEncoderWith() {
 		fmt.Println(string(ev.Data))
 	}
 	// Output:
-	// {"messageId":"01JD3BHZG0AAAAAAAAAAAAAAAA","type":"start"}
+	// {"messageId":"0193b8a2-7c4e-7d3a-9f1e-2b6c8d0e4f5a","type":"start"}
 	// {"input":{"q":"go"},"toolCallId":"call_1","toolName":"search","type":"tool-input-available"}
 }

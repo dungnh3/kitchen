@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"go.uber.org/goleak"
 
+	"github.com/dungnh3/kitchen/ids"
 	"github.com/dungnh3/kitchen/log"
 	"github.com/dungnh3/kitchen/sse"
 	"github.com/dungnh3/kitchen/sse/envelope"
@@ -24,7 +24,7 @@ func TestBuilderAndParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.TenantID != envelope.DefaultTenant || e.SchemaVersion != "v1" || len(e.EventID) != 26 {
+	if e.TenantID != envelope.DefaultTenant || e.SchemaVersion != "v1" || len(e.EventID) != 36 {
 		t.Fatalf("envelope = %+v", e)
 	}
 	m, err := e.Message()
@@ -56,17 +56,59 @@ func TestBuilderAndParse(t *testing.T) {
 	}
 }
 
-func TestULID(t *testing.T) {
-	ts := time.UnixMilli(1732089600000)
-	a, b := envelope.NewULID(ts), envelope.NewULID(ts.Add(time.Millisecond))
-	if len(a) != 26 || a[:10] == "" || a >= b {
-		t.Fatalf("ulids not time-sortable: %s %s", a, b)
+// TestBuilderEventID checks that Build fills EventID with an ids.ID
+// (UUIDv7) that increases from one event to the next, also within a
+// millisecond, and that WithEventID overrides it once.
+func TestBuilderEventID(t *testing.T) {
+	b := envelope.NewBuilder("r", "a", "u")
+	tests := []struct {
+		name  string
+		fixed string
+	}{
+		{"generated", ""},
+		{"fixed once", "evt-replay-1"},
+		{"generated after fixed", ""},
 	}
-	if a[:10] != "01JD49BP00" { // Crockford base32 of 1732089600000 ms
-		t.Fatalf("time prefix = %s", a[:10])
+	var prev ids.ID
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.fixed != "" {
+				b.WithEventID(tt.fixed)
+			}
+			e, err := b.BuildText(sse.TypeToken, "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.fixed != "" {
+				if e.EventID != tt.fixed {
+					t.Fatalf("EventID = %q, want %q", e.EventID, tt.fixed)
+				}
+				return
+			}
+			id, err := ids.Parse(e.EventID)
+			if err != nil || id.Version() != 7 {
+				t.Fatalf("EventID %q is not a UUIDv7: %v", e.EventID, err)
+			}
+			if id.Compare(prev) <= 0 {
+				t.Fatalf("EventID not increasing: %s then %s", prev, id)
+			}
+			prev = id
+		})
 	}
-	if strings.ContainsAny(a, "ILOU") {
-		t.Fatalf("invalid Crockford character in %s", a)
+}
+
+func TestBuilderEventIDMonotonic(t *testing.T) {
+	b := envelope.NewBuilder("r", "a", "u")
+	prev := ""
+	for range 1000 {
+		e, err := b.BuildText(sse.TypeToken, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.EventID <= prev {
+			t.Fatalf("not monotonic: %s then %s", prev, e.EventID)
+		}
+		prev = e.EventID
 	}
 }
 
@@ -139,19 +181,7 @@ func TestContextValidator(t *testing.T) {
 
 func ExampleBuilder() {
 	b := envelope.NewBuilder("run_1", "chat", "user_1")
-	e, _ := b.WithEventID("01JD3BHZG0AAAAAAAAAAAAAAAA").BuildText(sse.TypeToken, "Hello")
+	e, _ := b.WithEventID("0193b8a2-7c4e-7d3a-9f1e-2b6c8d0e4f5a").BuildText(sse.TypeToken, "Hello")
 	fmt.Println(e.EventType, e.SessionID, string(e.Data))
 	// Output: stream.token run_1 "Hello"
-}
-
-func TestULIDMonotonicWithinMillisecond(t *testing.T) {
-	ts := time.UnixMilli(1_700_000_000_000)
-	prev := envelope.NewULID(ts)
-	for range 1000 {
-		next := envelope.NewULID(ts)
-		if next <= prev || len(next) != 26 {
-			t.Fatalf("not monotonic: %s then %s", prev, next)
-		}
-		prev = next
-	}
 }

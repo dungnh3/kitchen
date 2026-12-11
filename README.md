@@ -23,6 +23,7 @@ Start with [server](server/USAGE.md), which wires up a complete service.
 | Errors (AIP-193), HTTP/gRPC status | `errs` (+ `errs/validation`) | [USAGE](errs/USAGE.md) |
 | i18n of error messages | `i18n` | [USAGE](i18n/USAGE.md) |
 | Request metadata (request/user id, client IP) | `context` | [USAGE](context/USAGE.md) |
+| IDs (UUIDv7: generate, parse, SQL, JSON) | `ids` | [USAGE](ids/USAGE.md) |
 | Telemetry setup and exporters | `otelx` | [USAGE](otelx/USAGE.md) |
 | Authentication (JWT, JWKS, introspection) | `auth` | [USAGE](auth/USAGE.md) |
 | Rate limiting | `ratelimit` | [USAGE](ratelimit/USAGE.md) |

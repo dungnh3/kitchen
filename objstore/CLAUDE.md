@@ -6,7 +6,10 @@ Every backend must behave the same way, whatever its SDK does. When you
 change behaviour, change it in every backend and test it in each.
 
 - **Keys.** Every operation on every backend calls `ValidKey` first. Never
-  accept path traversal, invalid UTF-8 or empty keys.
+  accept path traversal, invalid UTF-8 or empty keys. `NewObjectKey` builds
+  `<prefix>/<YYYYMMDD UTC>/<ids.ID><ext>` from `ids.New()`, with the date
+  taken from the ID. That layout is a contract (`docs/migration/ids.md`);
+  never generate key IDs with another library.
 - **Browser uploads fail closed.** These rules apply to signed PUT URLs and
   POST policies:
   - A signed PUT URL needs a `ContentType`.

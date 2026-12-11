@@ -138,6 +138,7 @@ every caller follows.
 | Errors, gRPC/HTTP status mapping | `errs`; DB adapters map into `errs` (`pgx`, `mysqlx`, `mongox`) | grpc status, errdetails | `status.New`/`Newf`/`Error`/`Errorf`/`FromProto`; `pkg/errors`, multierr (use `errors.Join`) |
 | Request validation | `errs/validation`, `server` (validates every request by default) | protovalidate | protovalidate, go-playground/validator |
 | Request metadata (request id, user id, client IP, headers) | `context` (import as `xcontext`) | realclientip-go | realclientip-go |
+| IDs (generate, parse, SQL/JSON) | `ids` (UUIDv7; owner, 2026-12-10, `docs/design/ids.md`) | google/uuid (stdlib `uuid` once on Go 1.27) | google/uuid, stdlib `uuid`, gofrs/uuid, satori/go.uuid, rs/xid, oklog/ulid, ksuid, shortuuid, shortid, nanoid, sonyflake, snowflake |
 | i18n | `i18n` | go-i18n | go-i18n |
 | Telemetry setup, exporters | `otelx/sdk`, `otelx/gcp`, `otelx/gcp/cloudtrace`, `otelx/prometheus` | OTel SDK, exporters | OTel SDK, exporters, detectors, bridges; `otel.Set*` globals |
 | Telemetry instrumentation | `otelx` (`HTTPHandler`, `HTTPTransport`, `GRPCServerHandler`, `GRPCClientHandler`) | otelhttp, otelgrpc | `otelhttp.New*`, `otelgrpc.New*` (the OTel API for spans and metrics is fine everywhere) |

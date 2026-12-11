@@ -19,7 +19,7 @@ the data-utils session). Dependency versions verified the same day via
 | DU4 | Who runs migrations | **Library + CLI sharing one code path**: `migrate` package (embed.FS, at service start) and `migrate/cmd/kmigrate` binary (for a separate migrations repo or job). |
 | DU5 | Migrate locking / failures | Postgres: goose session advisory lock; MySQL: goose lock table (`goose_lock`); both bounded by `LockTimeout` (default 1m). A failed migration rolls back its transaction, so there is no dirty state, `DirtyError` or `Force`. Nothing pending → nil. Dialects: Postgres and MySQL (owner, 2026-11-21). `Open` connects via `pgx.Open` / `mysqlx.Open` (same TLS defaults). |
 | DU6 | Object storage | Thin interface in core (`objstore.Bucket`, `objstore.Signer`, `objstore/memstore` fake); GCS in submodule `objstore/gcs`, S3 in `objstore/s3` (owner, 2026-11-21). No gocloud.dev. Renamed from `blob` (owner, 2026-11-21). |
-| DU7 | objstore extras | Keep `objstore.NewObjectKey` (same `category/20060102/<xid>.ext` layout, `path.Join`) and `PublicURL` (CDN base, escaped). Drop `uploader.File` DTO, `KB/MB`, V1 `Engine`. MIME→ext via stdlib `mime` + small table. |
+| DU7 | objstore extras | Keep `objstore.NewObjectKey` (same `category/20060102/<xid>.ext` layout, `path.Join`; **superseded 2026-12-10 by `ids` I3**: the last segment is now an `ids.ID` UUIDv7, see `docs/migration/ids.md`) and `PublicURL` (CDN base, escaped). Drop `uploader.File` DTO, `KB/MB`, V1 `Engine`. MIME→ext via stdlib `mime` + small table. |
 | DU8 | Cache tiers | Generic `cache.Cache[V]`: optional L1 (otter v2, short TTL, size-bounded) + optional L2 (Redis `UniversalClient`), `GetOrLoad` with singleflight. L1 cross-pod invalidation = TTL only (no pub/sub). |
 | DU9 | Cache failure | **Fail-open**: Redis error → log + metric, call loader, skip L2 write. Optional `NegativeTTL` (default 0 = off) for `ErrNotFound`. TTL jitter (default ±10%). |
 | DU10 | Cache API | `Get`, `Set`, `Delete(keys...)`, `GetOrLoad`, `GetMany`, `GetOrLoadMany` (MGET + batch loader), `DeleteByPrefix` (SCAN + UNLINK on every shard via `redisx.ForEachShard`: Cluster masters, Ring shards). `Codec[V]`, default `encoding/json`. Raw ops (SetNX/H*/Incr) → use go-redis directly. |
@@ -35,7 +35,7 @@ the data-utils session). Dependency versions verified the same day via
 | `cache/` | core | go-redis v9.23.0, otter v2.4.0, x/sync (singleflight) |
 | `redisx/` | core | go-redis v9.23.0, redisotel v9.23.0 |
 | `pgx/` | core | pgx v5.13.0, otelpgx v0.13.0, pgerrcode |
-| `objstore/`, `objstore/memstore/` | core | rs/xid v1.6.0 |
+| `objstore/`, `objstore/memstore/` | core | kitchen `ids` (was rs/xid v1.6.0) |
 | `timex/` | core | none |
 | `webmeta/` | core | golang.org/x/net (html, html/charset), `httpx` |
 | `mysqlx/` | core | go-sql-driver/mysql v1.10.2, XSAM/otelsql v0.44.0 |
