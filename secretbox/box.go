@@ -38,17 +38,14 @@ const gcmOverhead = 12 + 16
 var boxEncoding = base64.RawURLEncoding.Strict()
 
 // Box encrypts and decrypts values with AES-256-GCM and a keyring. It is
-// safe for concurrent use.
-//
-// A Box prints its key IDs, never its keys, through fmt and kitchen/log.
+// safe for concurrent use and prints only its key IDs.
 type Box struct {
 	kr    *keyring
 	aeads map[string]cipher.AEAD
 }
 
 // New returns a Box that seals with cfg.ActiveKeyID and opens values sealed
-// by any key in cfg.Keys. It validates every key (32 bytes, not all zeros,
-// unique IDs and secrets).
+// by any key in cfg.Keys.
 func New(cfg Config) (*Box, error) {
 	kr, err := newKeyring(cfg, infoAEAD)
 	if err != nil {
@@ -110,8 +107,7 @@ func (b *Box) Seal(ctx context.Context, plaintext, aad []byte) ([]byte, error) {
 	aead := b.aeads[b.kr.active]
 	out := make([]byte, len(hdr), len(hdr)+gcmOverhead+len(plaintext))
 	copy(out, hdr)
-	// The nonce is nil because NewGCMWithRandomNonce generates a random one
-	// per call and prepends it.
+	// NewGCMWithRandomNonce generates and prepends the nonce.
 	return aead.Seal(out, nil, plaintext, additionalData(hdr, aad)), nil //nolint:gosec // G407: random nonce, see above
 }
 
@@ -188,9 +184,7 @@ func (b *Box) KeyID(value []byte) (string, error) {
 	return id, err
 }
 
-// NeedsRotation reports whether value was sealed by a key other than the
-// active one, so [Box.Rewrap] should re-seal it. It returns
-// [ErrMalformed] for a value that is not a secretbox value.
+// NeedsRotation reports whether value was not sealed by the active key.
 func (b *Box) NeedsRotation(value []byte) (bool, error) {
 	id, err := b.KeyID(value)
 	if err != nil {
@@ -199,9 +193,7 @@ func (b *Box) NeedsRotation(value []byte) (bool, error) {
 	return id != b.kr.active, nil
 }
 
-// Rewrap opens value with whichever key sealed it and seals the plaintext
-// again with the active key and the same aad. It always produces a new
-// value (a fresh nonce); check [Box.NeedsRotation] first to skip writes.
+// Rewrap re-seals value with the active key and the same aad.
 func (b *Box) Rewrap(ctx context.Context, value, aad []byte) ([]byte, error) {
 	pt, err := b.Open(ctx, value, aad)
 	if err != nil {

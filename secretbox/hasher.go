@@ -16,21 +16,14 @@ const hashPrefix = "hs1$"
 var hashEncoding = base64.RawURLEncoding.Strict()
 
 // Hasher hashes high-entropy secrets (tokens, API keys) with HMAC-SHA256 and
-// a pepper key, for storage and lookup. It is safe for concurrent use.
-//
-// A hash is "hs1$<keyID>$<base64url HMAC>". It is deterministic: store it
-// in an indexed column and find a row by the hash of the presented token.
-//
-// Hasher is not for passwords, PINs or other low-entropy secrets: an
-// attacker who obtains the pepper can test guesses at HMAC speed. Those need
-// a slow hash (argon2id), which this package does not provide.
+// a pepper key. A hash is "hs1$<keyID>$<base64url HMAC>". Not for passwords.
+// It is safe for concurrent use.
 type Hasher struct {
 	kr *keyring
 }
 
 // NewHasher returns a Hasher that hashes with cfg.ActiveKeyID and verifies
-// hashes made with any key in cfg.Keys. Prefer keys distinct from a
-// [Box]'s; the two derive different subkeys either way.
+// hashes made with any key in cfg.Keys.
 func NewHasher(cfg Config) (*Hasher, error) {
 	kr, err := newKeyring(cfg, infoHMAC)
 	if err != nil {
@@ -61,17 +54,11 @@ func (h *Hasher) hashWith(id, secret string) string {
 	return hashPrefix + id + "$" + hashEncoding.EncodeToString(h.mac(id, secret))
 }
 
-// Hash returns the hash of secret with the active key. The hash of the
-// empty secret is never accepted by [Hasher.Verify]; do not issue empty
-// tokens.
+// Hash returns the hash of secret with the active key.
 func (h *Hasher) Hash(secret string) string { return h.hashWith(h.kr.active, secret) }
 
 // Candidates returns the hash of secret under every key, the active key
-// first. During a key rotation, look a row up with all of them
-// (WHERE token_hash = ANY($1)), then re-hash rows found under an old key.
-//
-// It returns nil for the empty secret, so a request without a token never
-// matches a row.
+// first, for lookups during a rotation. It returns nil for an empty secret.
 func (h *Hasher) Candidates(secret string) []string {
 	if secret == "" {
 		return nil
@@ -102,10 +89,8 @@ func parseHash(stored string) (id string, mac []byte, ok bool) {
 	return id, mac, true
 }
 
-// Verify reports whether secret matches stored, a hash from [Hasher.Hash]
-// made with any key in the keyring. The comparison is constant time. A
-// malformed hash, an unknown key ID or an empty secret is a mismatch: a
-// request without a token never verifies, even against a stored Hash("").
+// Verify reports, in constant time, whether secret matches stored. An empty
+// secret, a malformed hash or an unknown key ID never matches.
 func (h *Hasher) Verify(secret, stored string) bool {
 	if secret == "" {
 		return false
@@ -120,9 +105,7 @@ func (h *Hasher) Verify(secret, stored string) bool {
 	return hmac.Equal(h.mac(id, secret), want)
 }
 
-// NeedsRotation reports whether stored was made with a key other than the
-// active one (or is not a hash from this package), so it should be
-// replaced by [Hasher.Hash] the next time the secret is presented.
+// NeedsRotation reports whether stored was not made with the active key.
 func (h *Hasher) NeedsRotation(stored string) bool {
 	id, _, ok := parseHash(stored)
 	return !ok || id != h.kr.active

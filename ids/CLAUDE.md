@@ -1,8 +1,7 @@
 # ids: package rules
 
-Read the package doc comment in `ids.go` and `docs/design/ids.md` (I1–I4)
-first. IDs are stored in databases, object keys and SSE envelopes, so their
-format is a contract.
+Read `USAGE.md` and `docs/design/ids.md` (I1–I4) first. IDs are stored in
+databases, object keys and SSE envelopes, so their format is a contract.
 
 ## Format
 

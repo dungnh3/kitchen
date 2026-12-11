@@ -2,7 +2,7 @@
 
 `secretbox` encrypts fields at rest and hashes issued secrets. Its output
 lives in databases for years, so the byte format is a contract. Read
-`doc.go`, `docs/design/secretbox.md` and `docs/migration/secretbox.md` first.
+`USAGE.md`, `docs/design/secretbox.md` and `docs/migration/secretbox.md` first.
 
 - **The at-rest format never changes in place.** Format v1 (`0x01 | len |
   keyID | nonce | ct | tag`), the hash form `hs1$<id>$<mac>`, the AAD

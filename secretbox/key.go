@@ -31,12 +31,8 @@ const (
 	infoHMAC = "kitchen/secretbox/v1/hmac-sha256"
 )
 
-// Key is one entry of a keyring: a short ID stored next to every value it
-// seals, and 32 random bytes.
-//
-// A Key prints as [REDACTED] through fmt, kitchen/log and MarshalText
-// (JSON, YAML), so a config struct holding keys can be logged. It parses
-// from the text form "id:base64" (UnmarshalText, [ParseKey]).
+// Key is one keyring entry: an ID stored with every value it seals, and 32
+// random bytes. Every print and marshal path redacts the secret.
 type Key struct {
 	// ID names the key in stored values: 1 to 32 characters from
 	// [A-Za-z0-9._-]. It is not secret.
@@ -54,9 +50,7 @@ func (k Key) GoString() string { return k.String() }
 // LogValue implements slog.LogValuer: the key logs as "id:[REDACTED]".
 func (k Key) LogValue() log.Value { return log.String("", k.String()).Value }
 
-// Format implements fmt.Formatter: every verb (%v, %d, %x, %q, ...) prints
-// the redacted form, so no verb can show the secret, also when a Key sits
-// inside a slice or struct.
+// Format implements fmt.Formatter: every verb prints the redacted form.
 func (k Key) Format(f fmt.State, verb rune) {
 	if verb == 'q' {
 		_, _ = fmt.Fprintf(f, "%q", k.String())
@@ -68,13 +62,10 @@ func (k Key) Format(f fmt.State, verb rune) {
 // errGob is returned by GobEncode.
 var errGob = errors.New("secretbox: a Key cannot be gob-encoded; use EncodeKey to write a key out")
 
-// GobEncode always fails: encoding/gob would otherwise write the raw
-// secret. Use [EncodeKey] in tools that must write a key out.
+// GobEncode always fails so gob never writes the secret.
 func (k Key) GobEncode() ([]byte, error) { return nil, errGob }
 
-// MarshalText returns "id:[REDACTED]". It is one-way on purpose: encoding a
-// config struct to JSON or YAML never writes the secret. Use [EncodeKey] to
-// write a key out.
+// MarshalText returns "id:[REDACTED]". Use [EncodeKey] to write a key out.
 func (k Key) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
 
 // UnmarshalText parses the text form "id:base64", as [ParseKey].
@@ -108,8 +99,6 @@ func parseKey(s string) (Key, error) {
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(b64)
 	if err != nil {
-		// The decoder's error quotes an offset, never the input; still,
-		// say nothing about the bytes.
 		return Key{}, fmt.Errorf("key %q is not valid base64", id)
 	}
 	k := Key{ID: id, Secret: raw}
@@ -145,8 +134,7 @@ func EncodeKey(k Key) string {
 	return k.ID + ":" + base64.StdEncoding.EncodeToString(k.Secret)
 }
 
-// GenerateKey returns a new random key in the text form "id:base64". Store
-// it in a secret manager and pass it to [ParseKey].
+// GenerateKey returns a new random key in the text form "id:base64".
 func GenerateKey(id string) (string, error) {
 	if err := checkKeyID(id); err != nil {
 		return "", fmt.Errorf("secretbox: %w", err)

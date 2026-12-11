@@ -25,8 +25,7 @@ func stamp(id ids.ID) int64 {
 	return ms<<12 | int64(id[6]&0x0f)<<8 | int64(id[7])
 }
 
-// TestNewBitsMany checks the version and variant bits and the timestamp on
-// many IDs, not only one.
+// TestNewBitsMany checks version, variant and timestamp on many IDs.
 func TestNewBitsMany(t *testing.T) {
 	const n = 20_000
 	before := time.Now().Truncate(time.Millisecond)
@@ -63,10 +62,8 @@ func TestNewBitsMany(t *testing.T) {
 	}
 }
 
-// TestNewGlobalOrder checks that IDs generated across many goroutines are
-// strictly increasing in generation order (serialised by a mutex, so the
-// order is known), and that sorting them by string, by bytes or with
-// Compare all give that same order.
+// TestNewGlobalOrder checks that string, byte and Compare order all match
+// generation order across goroutines.
 func TestNewGlobalOrder(t *testing.T) {
 	const workers, per = 32, 2_000
 	var (
@@ -125,10 +122,8 @@ func TestNewGlobalOrder(t *testing.T) {
 	}
 }
 
-// TestNewFrozenClock runs New under a frozen fake clock (synctest), so every
-// call lands in the same millisecond. google/uuid then increments the
-// 12-bit sequence and carries it into the millisecond field when it
-// overflows. IDs must stay strictly increasing through the overflow.
+// TestNewFrozenClock checks ordering when the 12-bit sequence overflows
+// within one millisecond.
 func TestNewFrozenClock(t *testing.T) {
 	const n = 3 * 4096 // at least two sequence overflows
 	got := make([]ids.ID, n)
@@ -164,11 +159,8 @@ func TestNewFrozenClock(t *testing.T) {
 	}
 }
 
-// TestNewClockBackwards generates an ID on the real clock, then more inside
-// a synctest bubble whose clock reads 2000-01-01, far in the past.
-// google/uuid keeps its last timestamp in the process, so IDs keep
-// increasing, as the package doc says, and their Time is the last
-// timestamp, not the clock.
+// TestNewClockBackwards checks that IDs keep increasing when the clock reads
+// earlier than the last ID.
 func TestNewClockBackwards(t *testing.T) {
 	before := ids.New()
 	synctest.Test(t, func(t *testing.T) {
@@ -189,9 +181,8 @@ func TestNewClockBackwards(t *testing.T) {
 	})
 }
 
-// TestParseRejects covers rejections TestParse does not list: every
-// version nibble, every variant nibble, each wrong length, and each hyphen
-// moved or replaced.
+// TestParseRejects covers every version and variant nibble, length and
+// hyphen position.
 func TestParseRejects(t *testing.T) {
 	type tc struct {
 		name, in string
@@ -252,8 +243,7 @@ func TestParseRejects(t *testing.T) {
 	}
 }
 
-// TestRoundTrips runs each encoding both ways on a v7 ID, a v4 ID and the
-// zero ID.
+// TestRoundTrips round-trips each encoding for a v7, a v4 and the zero ID.
 func TestRoundTrips(t *testing.T) {
 	type wrap struct {
 		ID  ids.ID           `json:"id"`
@@ -338,9 +328,7 @@ func TestRoundTrips(t *testing.T) {
 		}
 	})
 	t.Run("zero/json optional fields", func(t *testing.T) {
-		// Documented behaviour: optional IDs use omitzero or *ids.ID. Both
-		// round-trip a missing ID. omitempty never omits an array, so it
-		// writes the nil UUID, which Unmarshal rejects (I4).
+		// omitempty never omits an array; optional IDs use omitzero or *ids.ID (I4).
 		type doc struct {
 			Zero  ids.ID  `json:"zero,omitzero"`
 			Ptr   *ids.ID `json:"ptr,omitempty"`
@@ -366,8 +354,7 @@ func TestRoundTrips(t *testing.T) {
 		}
 	})
 	t.Run("zero/text does not round-trip", func(t *testing.T) {
-		// MarshalText writes the nil UUID, which UnmarshalText refuses (I4).
-		// Kept explicit so a change on either side is noticed.
+		// The zero ID marshals but does not unmarshal (I4).
 		b, err := ids.ID{}.MarshalText()
 		if err != nil || string(b) != nilUUID {
 			t.Fatalf("MarshalText(zero) = %s, %v", b, err)
@@ -403,13 +390,10 @@ func TestRoundTrips(t *testing.T) {
 	})
 }
 
-// canonical is an independent model of I4: 36 characters in 8-4-4-4-12
-// groups of hex in either case, a version digit 1..8 and variant 8, 9, a
-// or b, and not the nil or max UUID (both already fail the version check).
+// canonical is an independent model of the accepted form (I4).
 var canonical = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
-// FuzzParseModel checks Parse against the regular-expression model, and
-// that UnmarshalText and Scan agree with Parse.
+// FuzzParseModel checks Parse, UnmarshalText and Scan against canonical.
 func FuzzParseModel(f *testing.F) {
 	for _, s := range []string{v7, v4, nilUUID, strings.ToUpper(v4), v7[:35] + "G", "ffffffff-ffff-ffff-ffff-ffffffffffff", strings.Repeat("-", 36)} {
 		f.Add(s)
@@ -432,8 +416,7 @@ func FuzzParseModel(f *testing.F) {
 	})
 }
 
-// FuzzFromBytes checks that FromBytes accepts exactly the 16-byte values
-// whose canonical text Parse accepts.
+// FuzzFromBytes checks that FromBytes and Parse accept the same IDs.
 func FuzzFromBytes(f *testing.F) {
 	f.Add(ids.MustParse(v7).String())
 	f.Add(nilUUID)

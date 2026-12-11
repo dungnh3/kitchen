@@ -13,9 +13,8 @@ import (
 	"github.com/dungnh3/kitchen/errs"
 )
 
-// ErrTokenExpired is the cause wrapped in errs.ErrInvalidPageToken when a
-// token is older than Config.TTL. Clients only see INVALID_PAGE_TOKEN; use
-// errors.Is(err, ErrTokenExpired) in logs or metrics.
+// ErrTokenExpired is the cause, for logs, when a token is older than
+// Config.TTL. Clients only see INVALID_PAGE_TOKEN.
 var ErrTokenExpired = errors.New("pagination: page token expired")
 
 // Causes wrapped in errs.ErrInvalidPageToken, for logs only.
@@ -27,8 +26,8 @@ var (
 	errCursor       = errors.New("pagination: page token cursor does not decode into the cursor type")
 )
 
-// Pager parses and issues page tokens for one list method whose cursor
-// type is K. A Pager is immutable and safe for concurrent use.
+// Pager parses and issues page tokens for one list method. It is safe for
+// concurrent use.
 type Pager[K any] struct {
 	cfg  Config
 	keys map[uint8][]byte
@@ -51,9 +50,7 @@ func New[K any](cfg Config) (*Pager[K], error) {
 	return &Pager[K]{cfg: cfg, keys: keys}, nil
 }
 
-// Size returns the effective page size for the request's page_size: the
-// default for 0, MaxPageSize for anything larger, and
-// errs.ErrInvalidPageSize for a negative value.
+// Size returns the effective page size for the request's page_size.
 func (p *Pager[K]) Size(pageSize int32) (int, error) {
 	switch {
 	case pageSize < 0:
@@ -65,16 +62,10 @@ func (p *Pager[K]) Size(pageSize int32) (int, error) {
 	}
 }
 
-// Parse reads a list request. It returns the cursor to continue after (nil
-// for the first page, when token is empty) and the effective page size.
-//
-// bind are the request fields the token is bound to, in a fixed order (for
-// example filter, order_by, parent). Pass the same values to Next. A token
-// issued for other values is refused, as AIP-158 requires; page_size is not
-// bound, so clients may change it between pages.
-//
-// Errors are errs.ErrInvalidPageSize or errs.ErrInvalidPageToken, ready to
-// return to the client.
+// Parse returns the cursor to continue after (nil for the first page) and
+// the effective page size. bind are the request fields that change the
+// result set, in a fixed order; pass the same values to Next. Errors are
+// ready to return to the client.
 func (p *Pager[K]) Parse(token string, pageSize int32, bind ...string) (after *K, size int, err error) {
 	size, err = p.Size(pageSize)
 	if err != nil {
@@ -90,22 +81,14 @@ func (p *Pager[K]) Parse(token string, pageSize int32, bind ...string) (after *K
 	return k, size, nil
 }
 
-// Next returns the token for the page after last, the sort key of the last
-// item returned. bind must match the values passed to Parse. An error means
-// K cannot be encoded (a server bug); it is not meant for clients as is.
-// Strings in the cursor must be valid UTF-8: JSON cannot carry other bytes
-// unchanged, so Next refuses them rather than resume at the wrong row.
-//
-// Next always returns a token. To return "" on the last page, fetch one
-// item more than the page size and use Trim.
+// Next returns the token for the page after last. bind must match Parse.
+// Errors are server bugs, not client errors.
 func (p *Pager[K]) Next(last K, bind ...string) (string, error) {
 	return p.seal(last, bind)
 }
 
-// Trim implements the "fetch size+1" pattern. items is the result of a
-// query for up to size+1 items after the cursor. Trim returns at most size
-// items and, when there were more, the token of the page after the last
-// returned item (key extracts its sort key); otherwise next is "".
+// Trim takes up to size+1 items and returns at most size of them, plus the
+// next page token, or "" on the last page.
 func Trim[K, T any](p *Pager[K], items []T, size int, key func(T) K, bind ...string) (page []T, next string, err error) {
 	if size <= 0 {
 		return nil, "", fmt.Errorf("pagination: Trim size must be positive, got %d", size)
@@ -126,19 +109,15 @@ func encodeCursor[K any](k K) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pagination: encode cursor: %w", err)
 	}
-	// encoding/json replaces invalid UTF-8 with U+FFFD, so such a cursor
-	// would come back as a different key and the next page would start at
-	// the wrong row. Refuse it instead.
+	// JSON would replace invalid UTF-8, so the next page would start elsewhere.
 	if path, ok := invalidUTF8(reflect.ValueOf(k), "cursor", 0); ok {
 		return nil, fmt.Errorf("pagination: encode cursor: %s is not valid UTF-8", path)
 	}
 	return b, nil
 }
 
-// invalidUTF8 reports the path of the first string that encoding/json would
-// encode and that is not valid UTF-8: exported struct fields, map keys and
-// values, slice and array elements, through pointers and interfaces. Values
-// with their own MarshalJSON or MarshalText are not inspected.
+// invalidUTF8 reports the path of the first invalid UTF-8 string that
+// encoding/json would encode. Custom marshalers are not inspected.
 func invalidUTF8(v reflect.Value, path string, depth int) (string, bool) {
 	if !v.IsValid() || depth > maxCursorDepth {
 		return "", false

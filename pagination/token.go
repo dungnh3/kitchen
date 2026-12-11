@@ -25,9 +25,7 @@ import (
 //	aad       = version || key_id || salt || lp(scope) || uvarint(len(bind)) || lp(bind[i])...
 //	lp(s)     = uvarint(len(s)) || s
 //
-// Each token has its own derived key and nonce, so a nonce is never reused
-// under one key, and the 128-bit salt keeps derived-key collisions
-// negligible far beyond the 2^32-message limit of random 96-bit GCM nonces.
+// The per-token key and nonce mean a nonce is never reused under one key.
 const (
 	tokenVersion = 0x01
 	saltSize     = 16
@@ -46,13 +44,10 @@ const (
 	maxClockSkew = time.Minute
 )
 
-// enc is strict so one token has exactly one accepted spelling (non-zero
-// padding bits are refused); open also refuses CR and LF, which Go's
-// decoder would otherwise skip.
+// enc is strict so a token has one accepted spelling; open also refuses CR/LF.
 var enc = base64.RawURLEncoding.Strict()
 
-// aead derives the per-token key and nonce from the key secret and the
-// token's salt.
+// aead derives the per-token key and nonce.
 func (p *Pager[K]) aead(secret, salt []byte) (aead cipher.AEAD, nonce []byte, err error) {
 	okm, err := hkdf.Key(sha256.New, secret, salt, hkdfInfo, KeySize+nonceSize)
 	if err != nil {

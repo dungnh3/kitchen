@@ -1,6 +1,6 @@
 # pagination: package rules
 
-Security-relevant, and the token format is a wire contract. Read `doc.go`,
+Security-relevant, and the token format is a wire contract. Read `USAGE.md`,
 `docs/design/pagination.md` and `docs/migration/pagination.md` first.
 
 ## Token format

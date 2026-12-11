@@ -5,18 +5,9 @@ import (
 	"slices"
 )
 
-// AAD builds associated data from parts, e.g. AAD("users", "email", userID).
-// Each part is prefixed with its length (uvarint), so different splits never
-// collide: AAD("ab", "c") differs from AAD("a", "bc"). The encoding is part
-// of the at-rest contract.
-//
-// Pick parts that say where the value lives (table, column, row ID) and
-// that never change for that row: a value opens only with the same parts.
-//
-// Every part must be non-empty. If any part is empty (a row ID that was
-// never set, say), AAD returns nil, and Seal and Open refuse it with
-// [ErrAADRequired]: an empty part would bind the value to every row with
-// the same gap.
+// AAD builds associated data from parts that identify where a value is
+// stored (table, column, row ID). Parts are length-prefixed. It returns nil,
+// which Seal and Open refuse, if any part is empty.
 func AAD(parts ...string) []byte {
 	if len(parts) == 0 || slices.Contains(parts, "") {
 		return nil

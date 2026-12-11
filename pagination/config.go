@@ -14,8 +14,7 @@ const (
 	DefaultTTL         = 24 * time.Hour
 )
 
-// NoExpiry is the Config.TTL of tokens that never expire. Without expiry,
-// removing a key is the only way to revoke tokens; prefer a finite TTL.
+// NoExpiry is the Config.TTL of tokens that never expire.
 const NoExpiry time.Duration = -1
 
 // KeySize is the length of a Key secret in bytes (AES-256).
@@ -23,23 +22,19 @@ const KeySize = 32
 
 // Key is one token key of a key ring.
 type Key struct {
-	// ID identifies the key inside tokens. IDs must be unique within
-	// Config.Keys. It is not secret.
+	// ID identifies the key inside tokens; unique within Config.Keys.
 	ID uint8
-	// Secret is KeySize random bytes. Load it from a secret manager; never
-	// derive it from a password or commit it.
+	// Secret is KeySize random bytes.
 	Secret []byte
 }
 
-// String returns the key ID with the secret redacted, so a Key printed with
-// %v or %+v, or logged, never shows its secret.
+// String returns the key ID with the secret redacted.
 func (k Key) String() string { return fmt.Sprintf("pagination.Key{ID: %d, Secret: REDACTED}", k.ID) }
 
 // GoString redacts the secret for %#v.
 func (k Key) GoString() string { return k.String() }
 
-// MarshalJSON redacts the secret, so a Key logged by a JSON log handler or
-// dumped with its configuration never shows it.
+// MarshalJSON redacts the secret.
 func (k Key) MarshalJSON() ([]byte, error) {
 	return fmt.Appendf(nil, `{"id":%d,"secret":"REDACTED"}`, k.ID), nil
 }
@@ -53,16 +48,12 @@ func GenerateKey(id uint8) (Key, error) {
 	return Key{ID: id, Secret: s}, nil
 }
 
-// Config configures a Pager. The zero value is not valid: Scope and Keys are
-// required.
+// Config configures a Pager. Scope and Keys are required.
 type Config struct {
-	// Scope names the list method, for example
-	// "orders.v1.OrderService/ListOrders". Tokens are bound to it, so a token
-	// issued by one list method is refused by another. Required.
+	// Scope names the list method, e.g. "orders.v1.OrderService/ListOrders".
 	Scope string
 
-	// Keys is the key ring. Keys[0] encrypts new tokens; every key decrypts
-	// tokens that carry its ID. Required, at least one key.
+	// Keys is the key ring. Keys[0] encrypts; every key decrypts.
 	Keys []Key
 
 	// DefaultPageSize is used when page_size is 0. Default 50, or

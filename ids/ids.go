@@ -1,26 +1,5 @@
-// Package ids is kitchen's one way to generate and parse IDs (D7). An ID is
-// a UUIDv7 (RFC 9562): 48 bits of Unix milliseconds followed by random bits,
-// so IDs sort by creation time, fit a native Postgres uuid column, and keep
-// B-tree inserts local.
-//
-// Generate with New, parse client input with Parse:
-//
-//	id := ids.New()                  // 0193b8a2-7c4e-7d3a-9f1e-2b6c8d0e4f5a
-//	got, err := ids.Parse(req.Id)    // err matches ids.ErrInvalid (400)
-//
-// IDs from one process are strictly increasing, even within a millisecond
-// and when the wall clock moves backwards: the generator never reuses an
-// earlier timestamp. So Time can run ahead of the wall clock, by up to
-// n/4096 ms after a burst of n IDs, or by as far as the clock stepped back.
-// Parse accepts only the canonical
-// 36-character form, of any RFC 9562 version (v4 IDs from gen_random_uuid
-// parse too), and rejects the nil and max UUIDs. String is always lowercase.
-//
-// ID implements encoding.TextMarshaler (so JSON is a string), sql.Scanner
-// and driver.Valuer. Value refuses the zero ID; use sql.Null[ids.ID] for
-// nullable columns. Optional JSON fields use `json:",omitzero"` or *ids.ID,
-// never omitempty: omitempty does not omit an array, so a zero ID is
-// written as the nil UUID, which Unmarshal rejects.
+// Package ids generates and parses IDs. An ID is a UUIDv7 (RFC 9562), so IDs
+// sort by creation time. See USAGE.md.
 package ids
 
 import (
@@ -37,18 +16,13 @@ import (
 	"github.com/dungnh3/kitchen/errs"
 )
 
-// ErrInvalid means a string or byte slice is not a valid ID. It is an
-// InvalidArgument errs error (HTTP 400) with reason INVALID_ID; match it
-// with errors.Is. The rejected input is kept in the wrapped cause for logs
-// and never reaches the client.
+// ErrInvalid is returned for input that is not a valid ID (InvalidArgument,
+// reason INVALID_ID).
 var ErrInvalid = errs.New(codes.InvalidArgument, "INVALID_ID", errs.Message("invalid ID"))
 
-// ID is a 16-byte RFC 9562 UUID. The zero value is the nil UUID, which is
-// not a valid ID (IsZero reports it). IDs are comparable and can be map
-// keys.
+// ID is a 16-byte RFC 9562 UUID. The zero value is not a valid ID.
 type ID [16]byte
 
-// textLen is the length of the canonical form.
 const textLen = 36
 
 // groups maps the hex groups of the canonical form to byte offsets.
@@ -61,18 +35,14 @@ const maxEcho = 64
 func New() ID {
 	u, err := uuid.NewV7()
 	if err != nil {
-		// NewV7 reads google/uuid's process-wide random source, which can
-		// only fail if someone replaced it with uuid.SetRand (forbidden, see
-		// CLAUDE.md). Read crypto/rand directly instead: its Read never
-		// returns an error since Go 1.24, so neither does this call.
+		// Only reachable if uuid.SetRand replaced the source; crypto/rand never fails.
 		u, _ = uuid.NewV7FromReader(rand.Reader)
 	}
 	return ID(u)
 }
 
-// Parse parses the canonical form xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex
-// in either case). The ID must have the RFC 9562 variant and a version from
-// 1 to 8. Errors match ErrInvalid.
+// Parse parses the canonical 36-character form, in any case. Errors match
+// ErrInvalid.
 func Parse(s string) (ID, error) {
 	var id ID
 	if len(s) != textLen {
@@ -92,8 +62,7 @@ func Parse(s string) (ID, error) {
 	return id, nil
 }
 
-// MustParse is Parse that panics on error. Use it only for constants and
-// tests, never on input.
+// MustParse is Parse that panics on error. For constants and tests only.
 func MustParse(s string) ID {
 	id, err := Parse(s)
 	if err != nil {
@@ -102,8 +71,7 @@ func MustParse(s string) ID {
 	return id
 }
 
-// FromBytes returns the ID held in 16 raw bytes (a BYTEA or BINARY(16)
-// column), with the same checks as Parse. Errors match ErrInvalid.
+// FromBytes returns the ID held in 16 raw bytes, with Parse's checks.
 func FromBytes(b []byte) (ID, error) {
 	if len(b) != len(ID{}) {
 		return ID{}, errs.Wrap(fmt.Errorf("ids: want 16 bytes, got %d", len(b)), ErrInvalid)
@@ -155,8 +123,8 @@ func (id ID) Time() time.Time {
 	return time.UnixMilli(ms).UTC()
 }
 
-// Compare returns -1, 0 or +1 by byte order. For version 7 IDs byte order is
-// creation order (and matches String order and Postgres uuid order).
+// Compare returns -1, 0 or +1 by byte order, which for version 7 IDs is
+// creation order.
 func (id ID) Compare(other ID) int {
 	for i := range id {
 		switch {
@@ -184,7 +152,7 @@ func (id ID) AppendText(b []byte) ([]byte, error) {
 	return append(b, buf[:]...), nil
 }
 
-// MarshalText implements encoding.TextMarshaler. In JSON an ID is a string.
+// MarshalText implements encoding.TextMarshaler.
 func (id ID) MarshalText() ([]byte, error) { return id.AppendText(nil) }
 
 // UnmarshalText implements encoding.TextUnmarshaler with Parse's rules.
@@ -197,10 +165,7 @@ func (id *ID) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Value implements driver.Valuer: the canonical string, which Postgres
-// uuid, MySQL CHAR(36) and text columns accept. The zero ID is refused
-// (ErrInvalid), because writing the nil UUID is almost always a missing
-// assignment; use sql.Null[ids.ID] for nullable columns.
+// Value implements driver.Valuer. It refuses the zero ID.
 func (id ID) Value() (driver.Value, error) {
 	if id.IsZero() {
 		return nil, errs.Wrap(errors.New("ids: refusing to write the zero ID"), ErrInvalid)
@@ -208,9 +173,7 @@ func (id ID) Value() (driver.Value, error) {
 	return id.String(), nil
 }
 
-// Scan implements sql.Scanner. It accepts a string or 36 bytes in the
-// canonical form, or 16 raw bytes. NULL is an error: scan nullable columns
-// into sql.Null[ids.ID].
+// Scan implements sql.Scanner for text or 16 raw bytes. It refuses NULL.
 func (id *ID) Scan(src any) error {
 	var (
 		v   ID
