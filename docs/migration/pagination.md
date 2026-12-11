@@ -11,7 +11,7 @@ package and the steps to move a list method onto it. Design:
 
 | Field | Meaning |
 |---|---|
-| `page_size` | 0 → the server default (50 unless configured); above the maximum (1000 unless configured) → the maximum; negative → error. Clients may change it between pages. |
+| `page_size` | 0 → the server default (50, or the maximum if that is smaller, unless configured); above the maximum (1000 unless configured) → the maximum; negative → error. Clients may change it between pages. |
 | `page_token` | Empty for the first page; otherwise exactly the `next_page_token` of the previous response, with every other request field unchanged. |
 | `next_page_token` | Empty on the last page. |
 
@@ -33,14 +33,21 @@ lp(s)     = uvarint(len(s)) || s
 ```
 
 - Tokens use the URL-safe base64 alphabet without padding, so they need no
-  escaping in query strings. They are at most 1024 characters.
+  escaping in query strings. They are at most 1024 characters. Decoding is
+  strict: non-zero padding bits and CR/LF are refused, so each token has
+  exactly one accepted spelling.
+- Strings in the cursor are valid UTF-8; the server refuses to issue a
+  token otherwise.
 - A token is bound to `Config.Scope` and to the bind values (filter,
   order_by, parent, ...) in their order. Changing a bound field, the scope,
   or any byte invalidates it.
-- Changing the cursor type `K` (fields added, removed or retyped) or its
-  JSON names invalidates outstanding tokens: clients get
-  `INVALID_PAGE_TOKEN` once and restart the listing. Do it like a key
-  rotation if that matters.
+- Changing the cursor type `K`: renaming, removing or retyping a field so
+  the old JSON no longer decodes makes outstanding tokens
+  `INVALID_PAGE_TOKEN`. Adding a field does not: old tokens decode with
+  the new field at its zero value, and the listing can silently skip or
+  repeat rows. Servers must therefore change `Config.Scope` (or rotate the
+  key) in the same deploy as any cursor change, so every old token is
+  refused and clients restart the listing.
 - Any change to this layout needs a new `version` byte and a note here.
 
 ### Errors (AIP-193, through `errs`)
@@ -52,7 +59,7 @@ lp(s)     = uvarint(len(s)) || s
 | token used with other filter/order/parent or on another method | `INVALID_ARGUMENT` | 400 | `INVALID_PAGE_TOKEN` |
 | token older than TTL (24h default) | `INVALID_ARGUMENT` | 400 | `INVALID_PAGE_TOKEN` |
 | token encrypted with a key no longer in the ring | `INVALID_ARGUMENT` | 400 | `INVALID_PAGE_TOKEN` |
-| token cursor no longer decodes (cursor type changed) | `INVALID_ARGUMENT` | 400 | `INVALID_PAGE_TOKEN` |
+| token cursor no longer decodes, or the scope changed with the cursor type | `INVALID_ARGUMENT` | 400 | `INVALID_PAGE_TOKEN` |
 
 Clients cannot tell these token cases apart, on purpose. A client that gets
 `INVALID_PAGE_TOKEN` restarts the listing without a token. The cause is

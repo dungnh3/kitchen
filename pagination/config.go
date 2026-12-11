@@ -31,6 +31,19 @@ type Key struct {
 	Secret []byte
 }
 
+// String returns the key ID with the secret redacted, so a Key printed with
+// %v or %+v, or logged, never shows its secret.
+func (k Key) String() string { return fmt.Sprintf("pagination.Key{ID: %d, Secret: REDACTED}", k.ID) }
+
+// GoString redacts the secret for %#v.
+func (k Key) GoString() string { return k.String() }
+
+// MarshalJSON redacts the secret, so a Key logged by a JSON log handler or
+// dumped with its configuration never shows it.
+func (k Key) MarshalJSON() ([]byte, error) {
+	return fmt.Appendf(nil, `{"id":%d,"secret":"REDACTED"}`, k.ID), nil
+}
+
 // GenerateKey returns a new random Key with the given ID.
 func GenerateKey(id uint8) (Key, error) {
 	s := make([]byte, KeySize)
@@ -52,7 +65,8 @@ type Config struct {
 	// tokens that carry its ID. Required, at least one key.
 	Keys []Key
 
-	// DefaultPageSize is used when page_size is 0. Default 50.
+	// DefaultPageSize is used when page_size is 0. Default 50, or
+	// MaxPageSize when that is smaller.
 	DefaultPageSize int32
 
 	// MaxPageSize caps page_size; larger values are lowered to it.
@@ -84,10 +98,12 @@ func (c Config) withDefaults() (Config, error) {
 	if c.DefaultPageSize < 0 || c.MaxPageSize < 0 {
 		return c, errors.New("pagination: page sizes must not be negative")
 	}
-	if c.DefaultPageSize == 0 {
-		c.DefaultPageSize = DefaultPageSize
-	}
-	if c.MaxPageSize == 0 {
+	switch {
+	case c.DefaultPageSize == 0 && c.MaxPageSize == 0:
+		c.DefaultPageSize, c.MaxPageSize = DefaultPageSize, DefaultMaxPageSize
+	case c.DefaultPageSize == 0:
+		c.DefaultPageSize = min(DefaultPageSize, c.MaxPageSize)
+	case c.MaxPageSize == 0:
 		c.MaxPageSize = max(DefaultMaxPageSize, c.DefaultPageSize)
 	}
 	if c.DefaultPageSize > c.MaxPageSize {

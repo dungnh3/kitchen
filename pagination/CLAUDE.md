@@ -11,7 +11,10 @@ Security-relevant, and the token format is a wire contract. Read `doc.go`,
   tokens. Any change needs a new version byte, a reader for the old one
   during a rollout, and a note in `docs/migration/pagination.md`.
 - Tokens are base64url without padding and at most `MaxTokenLength`
-  characters. `Parse` checks the length before decoding.
+  characters. `Parse` checks the length before decoding, decodes strictly
+  and refuses CR/LF: one token, one accepted spelling.
+- Cursor strings must be valid UTF-8 (`Next` refuses others). Any cursor
+  type change ships with a new `Scope` or a key rotation.
 - Never reuse a GCM nonce under one key: the key and nonce are derived per
   token from a random salt. Do not switch to a fixed or counter nonce on the
   master secret.
@@ -40,7 +43,8 @@ Security-relevant, and the token format is a wire contract. Read `doc.go`,
 ## Keys
 
 - `Keys[0]` encrypts, every key decrypts by ID; IDs unique, secrets exactly
-  `KeySize` bytes, copied by `New`. Never log or expose a secret.
+  `KeySize` bytes, copied by `New`. Never log or expose a secret: `Key`'s
+  `String`, `GoString` and `MarshalJSON` redact it; keep them.
 
 ## Tests
 

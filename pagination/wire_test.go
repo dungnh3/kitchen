@@ -268,9 +268,6 @@ func TestTokenEncodingIsCanonical(t *testing.T) {
 			if tt.token == good {
 				t.Skip("no distinct variant for this token")
 			}
-			t.Skip("BUG (low): Parse decodes with base64.RawURLEncoding, which is not Strict and skips CR/LF, " +
-				"so non-canonical strings decode to the same authentic token (token malleability); " +
-				"fix: enc.Strict() and refuse \\r\\n")
 			_, _, err := p.Parse(tt.token, 0, "f")
 			wantInvalidToken(t, err)
 		})

@@ -112,7 +112,8 @@ leaked key.
 - **`Config.Scope` is required.** Without it, a token from one list method
   with the same cursor shape and key would be accepted by another. Failing
   closed costs one string per Pager.
-- **Page size:** 0 → `DefaultPageSize` (50), above `MaxPageSize` (1000) →
+- **Page size:** 0 → `DefaultPageSize` (50, or `MaxPageSize` when only that
+  is set and smaller), above `MaxPageSize` (1000) →
   `MaxPageSize`, negative → `errs.ErrInvalidPageSize` with metadata
   `max_page_size`. `page_size` is not bound to the token: AIP-158 lets
   clients change it between pages.
@@ -124,6 +125,16 @@ leaked key.
 - **Length cap:** `MaxTokenLength` = 1024 characters. `Parse` refuses longer
   input before decoding; `Next` refuses to issue a longer token (an error
   for the server, not the client).
+- **Canonical tokens:** strict base64url, CR/LF refused, so a token has
+  one accepted spelling (review fix, 2026-12-11).
+- **UTF-8 cursors:** `Next` refuses a cursor whose encoded strings are not
+  valid UTF-8, because JSON would replace them with U+FFFD and resume at
+  the wrong row (review fix).
+- **Cursor changes:** change `Scope` or rotate the key with any cursor type
+  change; adding a field would otherwise be read with its zero value.
+- **Secret redaction:** `Key` implements `String`, `GoString` and
+  `MarshalJSON` with the secret redacted. kitchen/log has no `LogValuer`
+  hook outside `log/`; slog's handlers use these methods.
 - **Keyset only.** No offset mode and no previous-page token (AIP-158 has
   neither). Sort direction and the SQL are the service's; USAGE shows the
   row-comparison query.

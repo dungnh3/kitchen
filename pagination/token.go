@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -45,7 +46,10 @@ const (
 	maxClockSkew = time.Minute
 )
 
-var enc = base64.RawURLEncoding
+// enc is strict so one token has exactly one accepted spelling (non-zero
+// padding bits are refused); open also refuses CR and LF, which Go's
+// decoder would otherwise skip.
+var enc = base64.RawURLEncoding.Strict()
 
 // aead derives the per-token key and nonce from the key secret and the
 // token's salt.
@@ -112,7 +116,7 @@ func (p *Pager[K]) seal(last K, bind []string) (string, error) {
 // open authenticates and decodes token. Its errors are causes for
 // errs.ErrInvalidPageToken.
 func (p *Pager[K]) open(token string, bind []string) (*K, error) {
-	if len(token) > MaxTokenLength {
+	if len(token) > MaxTokenLength || strings.ContainsAny(token, "\r\n") {
 		return nil, errMalformed
 	}
 	raw, err := enc.DecodeString(token)

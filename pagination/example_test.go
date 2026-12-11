@@ -292,3 +292,30 @@ func Example_keyRotation() {
 	// old token during rotation: <nil>
 	// old token after removal: InvalidArgument
 }
+
+// Next issues a token directly when the "is there more" answer comes from
+// elsewhere, here a remaining count; Size clamps page_size without a token.
+func ExamplePager_Next() {
+	pager, err := pagination.New[int](pagination.Config{
+		Scope: "numbers.v1.Numbers/ListNumbers",
+		Keys:  []pagination.Key{exampleKey()},
+	})
+	if err != nil {
+		panic(err)
+	}
+	size, err := pager.Size(2)
+	if err != nil {
+		panic(err)
+	}
+	page, remaining := []int{10, 20}, 5 // from the query and a count
+
+	var next string
+	if remaining > 0 {
+		if next, err = pager.Next(page[len(page)-1]); err != nil {
+			panic(err) // a server bug, e.g. a cursor string that is not valid UTF-8
+		}
+	}
+	after, _, err := pager.Parse(next, 2) // the client sends the token back
+	fmt.Println(size, *after, err)
+	// Output: 2 20 <nil>
+}

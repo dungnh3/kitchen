@@ -65,7 +65,9 @@ The defaults are safe:
 - tokens expire after 24 hours;
 - `page_size` 0 means 50, anything above 1000 is lowered to 1000, a
   negative value is `INVALID_PAGE_SIZE`;
-- input longer than 1024 characters is refused before it is decoded.
+- input longer than 1024 characters is refused before it is decoded, and
+  a token has exactly one accepted spelling (strict base64url, no CR/LF);
+- `Key` values print and marshal with the secret redacted.
 
 ## Configuration
 
@@ -75,8 +77,8 @@ The defaults are safe:
 |---|---|---|
 | `Scope` | required | the full method name, unique per list method |
 | `Keys` | required | two keys during a rotation (new first) |
-| `DefaultPageSize` | 50 | the API's documented default |
-| `MaxPageSize` | 1000 (or `DefaultPageSize` if larger) | lower it for expensive rows |
+| `DefaultPageSize` | 50 (or `MaxPageSize` if smaller) | the API's documented default |
+| `MaxPageSize` | 1000 (or `DefaultPageSize` if larger) | lower it for expensive rows; setting it alone is enough |
 | `TTL` | 24h | shorter for sensitive lists; `NoExpiry` only with a reason |
 
 Keys are 32 random bytes with a one-byte ID. Keep them in the secret
@@ -180,12 +182,31 @@ issued under it: use that after a leak.
 
 ### Changing the cursor type
 
-Tokens hold the cursor as JSON and are decoded strictly (unknown fields are
-refused). Renaming, removing or retyping a cursor field makes outstanding
-tokens `INVALID_PAGE_TOKEN`; clients restart the listing. Adding a field is
-safe for new tokens but old tokens without it decode with its zero value,
-so give the new field a meaningful zero or treat the change like a
-rotation.
+Tokens hold the cursor as JSON and are decoded strictly: unknown fields and
+trailing data are refused. What happens to outstanding tokens depends on the
+change:
+
+- renaming or removing a field, or changing its type so the old JSON no
+  longer decodes: `INVALID_PAGE_TOKEN`, and clients restart the listing;
+- adding a field: old tokens still decode, with the new field at its zero
+  value. The next query then resumes from a cursor that never existed and
+  can skip or repeat rows. Nothing reports it.
+
+Safe procedure for any cursor change: change `Config.Scope` in the same
+deploy (for example `orders.v1.OrderService/ListOrders#v2`), or rotate the
+key. Every old token is then refused with `INVALID_PAGE_TOKEN` instead of
+being read with the wrong meaning.
+
+### Cursor strings must be valid UTF-8
+
+JSON cannot carry invalid UTF-8: `encoding/json` would replace it with
+U+FFFD, and the next page would start at the wrong row. `Next` and `Trim`
+therefore return an error (a plain error, a server bug, not
+`INVALID_PAGE_TOKEN`) when a string the cursor encodes is not valid UTF-8:
+exported struct fields, map keys and values, slice elements, through
+pointers and interfaces. Types with their own `MarshalJSON` or `MarshalText`
+are not inspected. For binary or Latin-1 keys use a `[]byte` field (it is
+base64-encoded) or the row's unique ID.
 
 ### Without Trim
 
@@ -194,14 +215,24 @@ there more" answer comes from elsewhere (a total count, a stream). `Size`
 clamps a page size without reading a token:
 
 ```go
-page, next, _ := pagination.Trim(pager, []int{1, 2, 3, 4}, 3, identity)
-fmt.Println(page, next != "")
+size, err := pager.Size(2)
+if err != nil {
+	panic(err)
+}
+page, remaining := []int{10, 20}, 5 // from the query and a count
 
-page, next, _ = pagination.Trim(pager, []int{4, 5}, 3, identity)
-fmt.Println(page, next != "")
-// [1 2 3] true
-// [4 5] false
+var next string
+if remaining > 0 {
+	if next, err = pager.Next(page[len(page)-1]); err != nil {
+		panic(err) // a server bug, e.g. a cursor string that is not valid UTF-8
+	}
+}
+after, _, err := pager.Parse(next, 2) // the client sends the token back
+fmt.Println(size, *after, err)
+// 2 20 <nil>
 ```
+
+`Trim` is the usual helper; `ExampleTrim` shows it on its own.
 
 ### Multiple instances
 
@@ -232,8 +263,9 @@ No spans, metrics or logs. Errors returned:
 | `INVALID_PAGE_TOKEN` | INVALID_ARGUMENT (400) | malformed, tampered, expired, other filter or scope, unknown key, cursor no longer decodes |
 
 `Next` and `Trim` return a plain (non-`errs`) error only when the cursor
-cannot be JSON-encoded or the token would exceed `MaxTokenLength`: a server
-bug, sanitized to INTERNAL by the errs handler.
+cannot be JSON-encoded, holds a string that is not valid UTF-8, or the token
+would exceed `MaxTokenLength`: a server bug, sanitized to INTERNAL by the
+errs handler.
 
 ## Production checklist
 

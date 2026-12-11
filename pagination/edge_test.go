@@ -154,7 +154,7 @@ func TestNewConfigEdges(t *testing.T) {
 		ok   bool
 	}{
 		{"default only above max 0 is fine", pagination.Config{Scope: "s", Keys: []pagination.Key{k}, DefaultPageSize: 1001}, true},
-		{"only max below default 50", pagination.Config{Scope: "s", Keys: []pagination.Key{k}, MaxPageSize: 10}, false},
+		{"only max below default 50", pagination.Config{Scope: "s", Keys: []pagination.Key{k}, MaxPageSize: 10}, true},
 		{"long secret", pagination.Config{Scope: "s", Keys: []pagination.Key{{ID: 1, Secret: make([]byte, 33)}}}, false},
 		{"empty key slice", pagination.Config{Scope: "s", Keys: []pagination.Key{}}, false},
 		{"ttl -2ns", pagination.Config{Scope: "s", Keys: []pagination.Key{k}, TTL: -2}, false},
@@ -374,20 +374,12 @@ func TestInvalidUTF8Cursor(t *testing.T) {
 			if utf8.ValidString(tt.key) {
 				t.Fatal("test key must be invalid UTF-8")
 			}
-			t.Skip("BUG (medium): Next JSON-encodes the cursor, which silently replaces invalid UTF-8 with U+FFFD; " +
-				"the cursor read back differs from the one issued, so a keyset query on a binary/latin-1 string key " +
-				"resumes at the wrong row (duplicates or gaps). Next should refuse such a cursor with an error, " +
-				"or the format should preserve the bytes")
 			tok, err := p.Next(tt.key)
-			if err != nil {
-				return // refusing is acceptable
+			if err == nil || tok != "" {
+				t.Fatalf("Next = %q, %v; want an error", tok, err)
 			}
-			got, _, err := p.Parse(tok, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if *got != tt.key {
-				t.Fatalf("cursor %q came back as %q", tt.key, *got)
+			if errors.Is(err, errs.ErrInvalidPageToken) {
+				t.Fatal("server-side encode failure reported as a client error")
 			}
 		})
 	}

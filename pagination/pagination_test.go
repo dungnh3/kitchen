@@ -3,7 +3,9 @@ package pagination_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -555,4 +557,123 @@ func TestConcurrentUse(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestNextRefusesInvalidUTF8(t *testing.T) {
+	type inner struct {
+		Name string `json:"n"`
+	}
+	type cursor struct {
+		ID      string            `json:"id"`
+		Tags    []string          `json:"tags,omitempty"`
+		Labels  map[string]string `json:"labels,omitempty"`
+		Inner   *inner            `json:"inner,omitempty"`
+		Any     any               `json:"any,omitempty"`
+		Raw     []byte            `json:"raw,omitempty"`
+		Skipped string            `json:"-"`
+		hidden  string
+	}
+	bad := "id_\x80"
+	tests := []struct {
+		name    string
+		key     cursor
+		wantErr string // path in the error, "" for success
+	}{
+		{"valid", cursor{ID: "ord_1", Tags: []string{"ä"}, Inner: &inner{Name: "Dũng"}}, ""},
+		{"top-level field", cursor{ID: bad}, "cursor.ID"},
+		{"slice element", cursor{ID: "a", Tags: []string{"ok", bad}}, "cursor.Tags[1]"},
+		{"map key", cursor{ID: "a", Labels: map[string]string{bad: "v"}}, "cursor.Labels[key]"},
+		{"map value", cursor{ID: "a", Labels: map[string]string{"k": bad}}, "cursor.Labels[k]"},
+		{"through pointer", cursor{ID: "a", Inner: &inner{Name: bad}}, "cursor.Inner.Name"},
+		{"through interface", cursor{ID: "a", Any: bad}, "cursor.Any"},
+		{"bytes are base64, allowed", cursor{ID: "a", Raw: []byte{0x80, 0xff}}, ""},
+		{"json:\"-\" field ignored", cursor{ID: "a", Skipped: bad}, ""},
+		{"unexported field ignored", cursor{ID: "a", hidden: bad}, ""},
+	}
+	p := newPager[cursor](t, pagination.Config{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_ = tt.key.hidden
+			tok, err := p.Next(tt.key)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := p.Parse(tok, 0); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || tok != "" {
+				t.Fatalf("Next = %q, %v; want an error", tok, err)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) || strings.Contains(err.Error(), "\x80") {
+				t.Fatalf("err = %q, want path %q and no raw bytes", err, tt.wantErr)
+			}
+			if errors.Is(err, errs.ErrInvalidPageToken) {
+				t.Fatal("server-side encode failure reported as a client error")
+			}
+			// Trim reports the same failure.
+			if _, _, err := pagination.Trim(p, []cursor{tt.key, tt.key}, 1, func(c cursor) cursor { return c }); err == nil {
+				t.Fatal("Trim accepted an invalid UTF-8 cursor")
+			}
+		})
+	}
+}
+
+func TestKeyRedactsSecret(t *testing.T) {
+	k := pagination.Key{ID: 7, Secret: bytes.Repeat([]byte{0xAB}, pagination.KeySize)}
+	b64 := base64.StdEncoding.EncodeToString(k.Secret)
+	type holder struct{ Key pagination.Key }
+	tests := []struct {
+		name string
+		out  func() (string, error)
+	}{
+		{"%v", func() (string, error) { return fmt.Sprintf("%v", k), nil }},
+		{"%+v", func() (string, error) { return fmt.Sprintf("%+v", k), nil }},
+		{"%#v", func() (string, error) { return fmt.Sprintf("%#v", k), nil }},
+		{"pointer %+v", func() (string, error) { return fmt.Sprintf("%+v", &k), nil }},
+		{"slice %+v", func() (string, error) { return fmt.Sprintf("%+v", []pagination.Key{k}), nil }},
+		{"nested %+v", func() (string, error) { return fmt.Sprintf("%+v", holder{k}), nil }},
+		{"nested %#v", func() (string, error) { return fmt.Sprintf("%#v", holder{k}), nil }},
+		{"json", func() (string, error) { b, err := json.Marshal(holder{k}); return string(b), err }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := tt.out()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out, b64) || strings.Contains(strings.ToLower(out), "abab") ||
+				strings.Contains(out, "171") || !strings.Contains(out, "REDACTED") || !strings.Contains(out, "7") {
+				t.Fatalf("output %q leaks the secret or lacks the redacted ID", out)
+			}
+		})
+	}
+}
+
+func TestMaxPageSizeOnly(t *testing.T) {
+	tests := []struct {
+		name     string
+		def, max int32
+		wantDef  int
+		wantMax  int
+	}{
+		{"max below default", 0, 20, 20, 20},
+		{"max above default", 0, 200, pagination.DefaultPageSize, 200},
+		{"max equals default", 0, pagination.DefaultPageSize, pagination.DefaultPageSize, pagination.DefaultPageSize},
+		{"neither", 0, 0, pagination.DefaultPageSize, pagination.DefaultMaxPageSize},
+		{"default only", 10, 0, 10, pagination.DefaultMaxPageSize},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newPager[int](t, pagination.Config{DefaultPageSize: tt.def, MaxPageSize: tt.max})
+			if got, _ := p.Size(0); got != tt.wantDef {
+				t.Fatalf("default = %d, want %d", got, tt.wantDef)
+			}
+			if got, _ := p.Size(1 << 30); got != tt.wantMax {
+				t.Fatalf("max = %d, want %d", got, tt.wantMax)
+			}
+		})
+	}
 }

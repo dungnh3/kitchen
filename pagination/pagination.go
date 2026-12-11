@@ -2,10 +2,13 @@ package pagination
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"unicode/utf8"
 
 	"github.com/dungnh3/kitchen/errs"
 )
@@ -90,6 +93,8 @@ func (p *Pager[K]) Parse(token string, pageSize int32, bind ...string) (after *K
 // Next returns the token for the page after last, the sort key of the last
 // item returned. bind must match the values passed to Parse. An error means
 // K cannot be encoded (a server bug); it is not meant for clients as is.
+// Strings in the cursor must be valid UTF-8: JSON cannot carry other bytes
+// unchanged, so Next refuses them rather than resume at the wrong row.
 //
 // Next always returns a token. To return "" on the last page, fetch one
 // item more than the page size and use Trim.
@@ -121,8 +126,76 @@ func encodeCursor[K any](k K) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pagination: encode cursor: %w", err)
 	}
+	// encoding/json replaces invalid UTF-8 with U+FFFD, so such a cursor
+	// would come back as a different key and the next page would start at
+	// the wrong row. Refuse it instead.
+	if path, ok := invalidUTF8(reflect.ValueOf(k), "cursor", 0); ok {
+		return nil, fmt.Errorf("pagination: encode cursor: %s is not valid UTF-8", path)
+	}
 	return b, nil
 }
+
+// invalidUTF8 reports the path of the first string that encoding/json would
+// encode and that is not valid UTF-8: exported struct fields, map keys and
+// values, slice and array elements, through pointers and interfaces. Values
+// with their own MarshalJSON or MarshalText are not inspected.
+func invalidUTF8(v reflect.Value, path string, depth int) (string, bool) {
+	if !v.IsValid() || depth > maxCursorDepth {
+		return "", false
+	}
+	if v.Type().Implements(jsonMarshaler) || v.Type().Implements(textMarshaler) {
+		return "", false
+	}
+	switch v.Kind() {
+	case reflect.String:
+		if !utf8.ValidString(v.String()) {
+			return path, true
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return invalidUTF8(v.Elem(), path, depth+1)
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if (!f.IsExported() && !f.Anonymous) || f.Tag.Get("json") == "-" {
+				continue
+			}
+			if p, ok := invalidUTF8(v.Field(i), path+"."+f.Name, depth+1); ok {
+				return p, true
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			if p, ok := invalidUTF8(iter.Key(), path+"[key]", depth+1); ok {
+				return p, true
+			}
+			if p, ok := invalidUTF8(iter.Value(), fmt.Sprintf("%s[%v]", path, iter.Key()), depth+1); ok {
+				return p, true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return "", false // []byte is base64-encoded
+		}
+		for i := range v.Len() {
+			if p, ok := invalidUTF8(v.Index(i), fmt.Sprintf("%s[%d]", path, i), depth+1); ok {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
+// maxCursorDepth bounds the walk; json.Marshal already refused cycles.
+const maxCursorDepth = 32
+
+var (
+	jsonMarshaler = reflect.TypeFor[json.Marshaler]()
+	textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
+)
 
 func decodeCursor[K any](b []byte) (*K, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
