@@ -29,7 +29,10 @@ make vet
 make test     # go test -race -count=1 ./... per module
 make lint     # golangci-lint v2, config in .golangci.yml
 make tidy
+make work     # recreate go.work with every module
 ```
+
+`make release` pushes `main` and tags. Only the owner runs it.
 
 - For a single package: `go test -race -count=1 ./pubsub/...` (run it from the
   module that owns the package).
