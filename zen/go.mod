@@ -5,7 +5,6 @@ go 1.26.0
 require (
 	charm.land/huh/v2 v2.0.3
 	go.uber.org/goleak v1.3.0
-	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/mod v0.43.0
 )
 
