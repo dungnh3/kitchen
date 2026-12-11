@@ -67,8 +67,11 @@ func TestHasher(t *testing.T) {
 
 func TestHasherEmptySecret(t *testing.T) {
 	h := newHasher(t, "p1", testKey("p1", 1))
-	if !h.Verify("", h.Hash("")) {
-		t.Fatal("empty secret does not verify against its own hash")
+	if h.Verify("", h.Hash("")) {
+		t.Fatal("empty secret verifies against its own hash")
+	}
+	if h.Verify("", h.Hash("x")) {
+		t.Fatal("empty secret verifies")
 	}
 	if h.Verify("x", h.Hash("")) {
 		t.Fatal("x verifies against the hash of the empty secret")

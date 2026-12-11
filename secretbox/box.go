@@ -14,7 +14,8 @@ import (
 // Errors returned by [Box.Open] and the helpers built on it. None of them
 // carries plaintext or key material.
 var (
-	// ErrAADRequired is returned when the associated data is empty.
+	// ErrAADRequired is returned when the associated data is empty,
+	// including the nil that [AAD] returns when a part is empty.
 	ErrAADRequired = errors.New("secretbox: associated data is required")
 	// ErrMalformed is returned for a value that is not a secretbox value:
 	// too short, an unknown format version, a bad header or bad base64.

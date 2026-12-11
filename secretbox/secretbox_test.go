@@ -557,6 +557,11 @@ func TestRedaction(t *testing.T) {
 
 	outputs := map[string]string{
 		"%v key":     fmt.Sprintf("%v", k),
+		"%d key":     fmt.Sprintf("%d", k),
+		"%x key":     fmt.Sprintf("%x", k),
+		"%o *key":    fmt.Sprintf("%o", &k),
+		"%b keys":    fmt.Sprintf("%b", c.Keys),
+		"%x *Config": fmt.Sprintf("%x", &secretbox.Config{Keys: c.Keys, ActiveKeyID: "k1"}),
 		"%+v key":    fmt.Sprintf("%+v", k),
 		"%#v key":    fmt.Sprintf("%#v", k),
 		"%q key":     fmt.Sprintf("%q", k),
@@ -573,7 +578,7 @@ func TestRedaction(t *testing.T) {
 	}
 	for name, out := range outputs {
 		t.Run(name, func(t *testing.T) {
-			for _, leak := range []string{secretHex, secretB64, secretRaw, "65 65 65 65"} {
+			for _, leak := range []string{secretHex, secretB64, secretRaw, "65 65 65 65", "101 101 101 101", "1000001 1000001", "4141414141414141"} {
 				if strings.Contains(out, leak) {
 					t.Fatalf("output leaks the key: %s", out)
 				}
@@ -602,11 +607,9 @@ func TestAAD(t *testing.T) {
 		a, b []string
 	}{
 		{[]string{"ab", "c"}, []string{"a", "bc"}},
-		{[]string{"a", ""}, []string{"a"}},
-		{[]string{""}, []string{}},
-		{[]string{"", ""}, []string{""}},
 		{[]string{"users", "email", "1"}, []string{"users", "email", "10"}},
-		{[]string{"\x01a"}, []string{"", "a"}},
+		{[]string{"\x01a"}, []string{"\x01", "a"}},
+		{[]string{"a", "b"}, []string{"b", "a"}},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%q vs %q", tt.a, tt.b), func(t *testing.T) {

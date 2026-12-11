@@ -55,7 +55,9 @@ offset  size        field
 `AAD(parts...)` is, for each part, `uvarint(len(part)) || part`
 (`encoding/binary` uvarint). `AAD("users", "email", "42")` is
 `05 7573657273 05 656d61696c 02 3432`. Callers that build their own AAD
-bytes must keep them stable for the life of the row.
+bytes must keep them stable for the life of the row. If any part is empty,
+`AAD` returns nil (refused by `Seal`/`Open` as `ErrAADRequired`); the
+encoding of non-empty parts is unchanged.
 
 ### 2.4 Hash, format hs1
 
@@ -65,6 +67,7 @@ hs1$<keyID>$<base64url(HMAC-SHA256(subkey, secret)), unpadded, 43 chars>
 
 - Deterministic for a given key and secret, so it may be indexed.
 - Only the canonical spelling verifies (no padding, no line breaks).
+- The empty secret never verifies, whatever is stored.
 
 ### 2.5 Errors
 

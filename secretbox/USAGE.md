@@ -46,6 +46,7 @@ h, err := secretbox.NewHasher(secretbox.Config{Keys: keys, ActiveKeyID: "p1"})
 stored := h.Hash(issued) // INSERT ... token_hash; show `issued` to the user once
 
 // On a request: find the row by hash, then confirm in constant time.
+// An empty presented token has no candidates and never verifies.
 //   SELECT ... WHERE token_hash = ANY($1)   -- $1 = h.Candidates(presented)
 ok := h.Verify(presented, row.TokenHash)
 ```
@@ -102,6 +103,9 @@ belongs to. `Open` succeeds only with the exact same AAD.
   stops opening when they change.
 - `AAD` length-prefixes each part, so `AAD("ab", "c")` and
   `AAD("a", "bc")` differ. Build AAD with it rather than joining strings.
+- Every part must be non-empty. If any part is empty (a row ID not set
+  yet), `AAD` returns nil and `Seal`/`Open` return `ErrAADRequired`, rather
+  than binding the value to every row with the same gap.
 - Values without a row yet (sealed before the INSERT): use a client-side
   ID (UUID) or a natural key, not a database sequence.
 
@@ -143,8 +147,7 @@ reused ID, or a wrong AAD.
 Store `Seal` output in `bytea` (PostgreSQL) or `VARBINARY`/`BLOB` (MySQL),
 and `SealString` output in `text`. A sealed value is `len(plaintext) + 30 +
 len(keyID)` bytes. Encrypted columns cannot be searched or indexed; if you
-need lookup by email, store a `Hasher.Hash` of the normalised email in a
-separate indexed column (a "blind index").
+need lookup by email, add a blind index (see Advanced).
 
 ## Advanced
 
@@ -171,25 +174,43 @@ Rotate at least yearly, and well before 2^32 values are sealed with one key
 
 ### Rotating a pepper key
 
-Hashes cannot be re-computed without the token. Add the new key as active
-and look rows up with `Candidates` (active key first). When a token
-verifies against a hash with `NeedsRotation(stored) == true`, store
-`Hash(token)` in its place. Tokens that never come back keep the old hash;
-remove the old key when they expire.
+Hashes cannot be re-computed without the token, so old hashes stay until
+their token is presented again. Use the same order as for an encryption
+key; skipping step 1 locks out tokens issued during the rollout (an
+instance that does not know the new key cannot verify their hashes).
+
+1. Deploy the new key to every instance as an **inactive** key
+   (`Keys: [old, new]`, `ActiveKeyID: old`).
+2. Make it active (`ActiveKeyID: new`). New tokens are hashed with it.
+   Look rows up with `Candidates(token)` (active key first), which covers
+   both keys.
+3. When a token verifies against a hash with `NeedsRotation(stored)`,
+   store `Hash(token)` in its place.
+4. Remove the old key when no stored hash names it, or when the tokens
+   hashed with it have expired.
 
 ### Blind index for lookups
 
-To find a user by an encrypted email, store both:
+An encrypted column cannot be searched. To find a user by an encrypted
+email, also store a keyed hash of the normalised email (a "blind index"):
 
 ```go
 sealed, err := box.Seal(ctx, []byte(email), secretbox.AAD("users", "email", userID))
 index := h.Hash(strings.ToLower(strings.TrimSpace(email))) // indexed column
 ```
 
-This leaks equality (two rows with the same email have the same index);
-use it only for columns that need lookup. An email is guessable, so the
-index is only as safe as the pepper key: give the index its own key, never
-the one that hashes API keys.
+This is a keyed lookup, not a verifier, and the trade-off is real:
+
+- It leaks equality: two rows with the same email have the same index.
+- An email is guessable. Anyone who holds the index pepper and a database
+  dump can recover emails by hashing candidates at HMAC speed. The index is
+  only as safe as its pepper.
+
+So give each index its own pepper key (never the one that hashes API
+keys), keep it in the secret manager like any other key, and build indexes
+only for columns that must be looked up. "Hasher only for ≥128-bit
+tokens" in the checklist is about verifying secrets; a blind index is
+the one accepted exception, with the risks above.
 
 ## Testing
 
@@ -217,8 +238,12 @@ errors it returns are `ErrAADRequired`, `ErrMalformed`, `ErrUnknownKey`,
 - AAD names the table, column and an immutable row ID.
 - A rotation runbook exists; a key is removed only after a scan shows no
   value names it.
-- `Hasher` is used only for tokens with at least 128 random bits. Passwords
-  and PINs need a slow hash; ask before adding one.
+- `Hasher` verifies only tokens with at least 128 random bits. A blind
+  index over a guessable column is the one exception, with its own pepper
+  (see "Blind index"). Passwords and PINs need a slow hash; ask before
+  adding one.
+- Never issue an empty token: `Verify("", ...)` is always false and
+  `Candidates("")` is empty.
 - Alert on `ErrUnknownKey` and `ErrDecrypt`.
 
 ## Migrating from the old kitchen

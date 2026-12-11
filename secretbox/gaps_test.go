@@ -98,7 +98,7 @@ func TestOpenAADBinding(t *testing.T) {
 		{"column and row swapped", secretbox.AAD("users", "42", "email")},
 		{"moved to another row", secretbox.AAD("users", "email", "7")},
 		{"moved to another table", secretbox.AAD("admins", "email", "42")},
-		{"extra part", secretbox.AAD("users", "email", "42", "")},
+		{"extra part", secretbox.AAD("users", "email", "42", "x")},
 		{"missing part", secretbox.AAD("users", "email")},
 		{"parts concatenated", secretbox.AAD("usersemail42")},
 		{"raw bytes without length prefixes", []byte("usersemail42")},
@@ -455,53 +455,55 @@ func TestHasherPepperRotation(t *testing.T) {
 	}
 }
 
-// TestAADEmptyPart documents current behaviour, flagged by review: an AAD
-// built from empty parts is not empty, so Seal accepts it. A row whose ID
-// was never set ("") binds to the same AAD as every other such row. The
-// fix discussed is documentation (every part must be non-empty); this test
-// pins today's behaviour so a change to it is deliberate.
+// TestAADEmptyPart: an AAD with any empty part is nil, so Seal and Open
+// refuse it. An unset row ID ("") would otherwise bind a value to every row
+// with the same gap.
 func TestAADEmptyPart(t *testing.T) {
 	ctx := context.Background()
 	box := newBox(t, "k1", testKey("k1", 1))
+	good, err := box.Seal(ctx, []byte("v"), secretbox.AAD("users", "email", "42"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
-		name string
-		aad  []byte
-		hex  string
+		name  string
+		parts []string
 	}{
-		{"single empty part", secretbox.AAD(""), "00"},
-		{"empty row ID", secretbox.AAD("users", "email", ""), "05757365727305656d61696c00"},
-		{"all parts empty", secretbox.AAD("", "", ""), "000000"},
+		{"no parts", nil},
+		{"single empty part", []string{""}},
+		{"empty row ID", []string{"users", "email", ""}},
+		{"empty middle part", []string{"users", "", "42"}},
+		{"all parts empty", []string{"", "", ""}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := fmt.Sprintf("%x", tt.aad); got != tt.hex {
-				t.Fatalf("AAD = %s, want %s", got, tt.hex)
+			a := secretbox.AAD(tt.parts...)
+			if a != nil {
+				t.Fatalf("AAD = %x, want nil", a)
 			}
-			ct, err := box.Seal(ctx, []byte("v"), tt.aad)
-			if err != nil {
-				t.Fatalf("Seal rejected the AAD: %v (behaviour changed: update USAGE.md)", err)
+			if ct, err := box.Seal(ctx, []byte("v"), a); !errors.Is(err, secretbox.ErrAADRequired) || ct != nil {
+				t.Fatalf("Seal = %x, %v; want nil, ErrAADRequired", ct, err)
 			}
-			// Two rows with an unset ID share the AAD, so a value moves between them.
-			if pt, err := box.Open(ctx, ct, bytes.Clone(tt.aad)); err != nil || string(pt) != "v" {
-				t.Fatalf("Open = %q, %v", pt, err)
+			if pt, err := box.Open(ctx, good, a); !errors.Is(err, secretbox.ErrAADRequired) || pt != nil {
+				t.Fatalf("Open = %q, %v; want nil, ErrAADRequired", pt, err)
 			}
 		})
 	}
 }
 
-// TestHasherEmptySecretDocumented documents current behaviour, flagged by
-// review: the empty secret hashes and verifies, so a missing token hashed
-// and looked up matches a row that stored Hash(""). TestHasherEmptySecret
-// pins the same; this adds the lookup path through Candidates.
-func TestHasherEmptySecretDocumented(t *testing.T) {
+// TestHasherEmptySecretRefused: a request without a token never matches,
+// also through the lookup path, even if a row stored Hash("").
+func TestHasherEmptySecretRefused(t *testing.T) {
 	h := newHasher(t, "p2", testKey("p1", 1), testKey("p2", 2))
 	stored := h.Hash("")
-	if !h.Verify("", stored) {
-		t.Fatal(`Verify("", Hash("")) = false: behaviour changed, update TestHasherEmptySecret and USAGE.md`)
+	if h.Verify("", stored) {
+		t.Fatal(`Verify("", Hash("")) = true`)
 	}
-	c := h.Candidates("")
-	if len(c) != 2 || c[0] != stored {
-		t.Fatalf("Candidates(\"\") = %v", c)
+	if c := h.Candidates(""); len(c) != 0 {
+		t.Fatalf(`Candidates("") = %v, want none`, c)
+	}
+	if !h.Verify("t", h.Hash("t")) || len(h.Candidates("t")) != 2 {
+		t.Fatal("non-empty secret broke")
 	}
 }
 
@@ -546,7 +548,7 @@ func TestRedactionAllVerbs(t *testing.T) {
 				out := fmt.Sprintf(verb, val.v)
 				for _, leak := range leaks {
 					if strings.Contains(out, leak) {
-						t.Skipf("BUG: %s of %s leaks the key secret (Key implements no fmt.Formatter)", verb, val.name)
+						t.Fatalf("%s of %s leaks the key secret: %s", verb, val.name, out)
 					}
 				}
 			})
@@ -569,11 +571,11 @@ func TestGobDoesNotWriteSecret(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			err := gob.NewEncoder(&buf).Encode(tt.v)
-			if err != nil {
-				return // refusing to encode is a safe outcome
+			if err == nil {
+				t.Fatal("gob encoded a Key; GobEncode must refuse")
 			}
 			if bytes.Contains(buf.Bytes(), k.Secret) {
-				t.Skip("BUG: gob encoding of a Key writes the raw secret (no GobEncode on Key)")
+				t.Fatal("gob encoding of a Key writes the raw secret")
 			}
 		})
 	}
@@ -592,6 +594,12 @@ func FuzzSealOpen(f *testing.F) {
 	f.Fuzz(func(t *testing.T, pt []byte, table, row string) {
 		a := secretbox.AAD(table, row)
 		ct, err := box.Seal(ctx, pt, a)
+		if table == "" || row == "" {
+			if !errors.Is(err, secretbox.ErrAADRequired) || ct != nil {
+				t.Fatalf("Seal(empty part) = %x, %v; want ErrAADRequired", ct, err)
+			}
+			return
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

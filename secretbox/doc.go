@@ -14,7 +14,9 @@
 //
 // Associated data (AAD) is required. It binds a value to where it is
 // stored: a ciphertext copied to another row or column fails to open. Build
-// it with [AAD].
+// it with [AAD] from parts that are non-empty and never change for the row
+// (table, column, primary key); AAD returns nil if any part is empty, and
+// Seal and Open refuse it.
 //
 // [Box.Open] fails closed. A wrong key, tampered bytes or a wrong AAD all
 // return [ErrDecrypt] and no plaintext; an unknown key ID returns
@@ -32,8 +34,16 @@
 // 128 random bits) with HMAC-SHA256 and a pepper key. The hash is
 // deterministic, so a service stores it in an indexed column, looks a row
 // up by the hash of the presented token, and confirms with
-// [Hasher.Verify] (constant time). Hasher is not for passwords or PINs:
-// those need a slow hash.
+// [Hasher.Verify] (constant time). The empty secret never verifies and has
+// no candidates, so a request without a token never matches a row.
+//
+// Hasher is a keyed (peppered) hash, not a slow password hash. Its safety
+// rests on the pepper staying secret: with the pepper, an attacker can test
+// guesses at HMAC speed. That is fine for random tokens. It is also the
+// usual construction for a blind index over a low-entropy column (a
+// normalised email) that must be looked up, accepting that the index leaks
+// equality and is only as safe as its pepper. It is never for verifying
+// passwords or PINs: those need a slow hash.
 //
 // # Keys
 //

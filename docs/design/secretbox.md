@@ -53,7 +53,9 @@ hand-rolls this gets some of it wrong:
 - Associated data is **required** (non-empty). It binds the ciphertext to
   where it is stored: a value copied to another row, column or table fails
   to open. `secretbox.AAD(parts...)` builds it unambiguously
-  (length-prefixed), e.g. `AAD("users", "email", userID)`.
+  (length-prefixed), e.g. `AAD("users", "email", userID)`. If any part is
+  empty it returns nil, which `Seal`/`Open` refuse (review fix,
+  2026-12-11).
 - Format v1 (the contract, byte by byte, is in
   `docs/migration/secretbox.md`):
 
@@ -70,7 +72,12 @@ hand-rolls this gets some of it wrong:
   `hs1$<keyID>$<base64url>`. Deterministic, so a service can find a row by
   the hash of the presented token (indexed lookup), then confirm with
   `Verify` (constant time).
-- For high-entropy secrets only: tokens and API keys a service generates
+- The empty secret never verifies and has no candidates (review fix,
+  2026-12-11), so a request without a token never matches a row.
+- A blind index (keyed hash of a normalised, guessable value such as an
+  email) is an accepted use with its own pepper; it leaks equality and is
+  only as safe as the pepper (USAGE.md "Blind index").
+- For verifying, high-entropy secrets only: tokens and API keys a service generates
   (≥128 random bits). Passwords and PINs need a slow hash (argon2id) and are
   out of scope; the docs say so. Rejected: argon2id (no lookup by hash, CPU
   per request, new dependency).
@@ -97,8 +104,9 @@ hand-rolls this gets some of it wrong:
   key accidentally given to both is still safe. Separate keys are still
   recommended.
 - Redaction: `Key`, `Box` and `Hasher` print `[REDACTED]` through
-  `String`, `GoString`, `LogValue` (kitchen/log) and `MarshalText` (JSON,
-  YAML). `Key.UnmarshalText` parses `id:base64`, so config structs can hold
+  `Format` (every fmt verb), `String`, `GoString`, `LogValue` (kitchen/log)
+  and `MarshalText` (JSON, YAML); `Key.GobEncode` refuses (review fix,
+  2026-12-11). `Key.UnmarshalText` parses `id:base64`, so config structs can hold
   `[]secretbox.Key` directly.
 
 ## 5. Errors

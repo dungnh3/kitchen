@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/dungnh3/kitchen/log"
@@ -53,6 +54,24 @@ func (k Key) GoString() string { return k.String() }
 // LogValue implements slog.LogValuer: the key logs as "id:[REDACTED]".
 func (k Key) LogValue() log.Value { return log.String("", k.String()).Value }
 
+// Format implements fmt.Formatter: every verb (%v, %d, %x, %q, ...) prints
+// the redacted form, so no verb can show the secret, also when a Key sits
+// inside a slice or struct.
+func (k Key) Format(f fmt.State, verb rune) {
+	if verb == 'q' {
+		_, _ = fmt.Fprintf(f, "%q", k.String())
+		return
+	}
+	_, _ = io.WriteString(f, k.String())
+}
+
+// errGob is returned by GobEncode.
+var errGob = errors.New("secretbox: a Key cannot be gob-encoded; use EncodeKey to write a key out")
+
+// GobEncode always fails: encoding/gob would otherwise write the raw
+// secret. Use [EncodeKey] in tools that must write a key out.
+func (k Key) GobEncode() ([]byte, error) { return nil, errGob }
+
 // MarshalText returns "id:[REDACTED]". It is one-way on purpose: encoding a
 // config struct to JSON or YAML never writes the secret. Use [EncodeKey] to
 // write a key out.
@@ -71,9 +90,18 @@ func (k *Key) UnmarshalText(b []byte) error {
 // ParseKey parses a key in the text form "id:base64", where base64 is the
 // standard encoding of 32 bytes (e.g. "openssl rand -base64 32").
 func ParseKey(s string) (Key, error) {
+	k, err := parseKey(s)
+	if err != nil {
+		return Key{}, fmt.Errorf("secretbox: %w", err)
+	}
+	return k, nil
+}
+
+// parseKey is ParseKey with errors that carry no "secretbox:" prefix.
+func parseKey(s string) (Key, error) {
 	id, b64, ok := strings.Cut(strings.TrimSpace(s), ":")
 	if !ok {
-		return Key{}, errors.New(`secretbox: key must be "id:base64"`)
+		return Key{}, errors.New(`key must be "id:base64"`)
 	}
 	if err := checkKeyID(id); err != nil {
 		return Key{}, err
@@ -82,7 +110,7 @@ func ParseKey(s string) (Key, error) {
 	if err != nil {
 		// The decoder's error quotes an offset, never the input; still,
 		// say nothing about the bytes.
-		return Key{}, fmt.Errorf("secretbox: key %q is not valid base64", id)
+		return Key{}, fmt.Errorf("key %q is not valid base64", id)
 	}
 	k := Key{ID: id, Secret: raw}
 	if err := checkSecret(k); err != nil {
@@ -99,9 +127,9 @@ func ParseKeys(s string) ([]Key, error) {
 		if strings.TrimSpace(part) == "" {
 			continue
 		}
-		k, err := ParseKey(part)
+		k, err := parseKey(part)
 		if err != nil {
-			return nil, fmt.Errorf("key %d: %w", i, err)
+			return nil, fmt.Errorf("secretbox: key %d: %w", i, err)
 		}
 		keys = append(keys, k)
 	}
@@ -121,7 +149,7 @@ func EncodeKey(k Key) string {
 // it in a secret manager and pass it to [ParseKey].
 func GenerateKey(id string) (string, error) {
 	if err := checkKeyID(id); err != nil {
-		return "", err
+		return "", fmt.Errorf("secretbox: %w", err)
 	}
 	b := make([]byte, KeySize)
 	if _, err := rand.Read(b); err != nil {
@@ -133,13 +161,13 @@ func GenerateKey(id string) (string, error) {
 // checkKeyID accepts 1 to 32 characters from [A-Za-z0-9._-].
 func checkKeyID(id string) error {
 	if id == "" || len(id) > maxKeyIDLen {
-		return fmt.Errorf("secretbox: key ID must be 1 to %d characters", maxKeyIDLen)
+		return fmt.Errorf("key ID must be 1 to %d characters", maxKeyIDLen)
 	}
 	for i := range len(id) {
 		c := id[i]
 		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
 		if !ok {
-			return fmt.Errorf("secretbox: key ID %q may only contain [A-Za-z0-9._-]", id)
+			return fmt.Errorf("key ID %q may only contain [A-Za-z0-9._-]", id)
 		}
 	}
 	return nil
@@ -149,10 +177,10 @@ func checkKeyID(id string) error {
 // left in a config file).
 func checkSecret(k Key) error {
 	if len(k.Secret) != KeySize {
-		return fmt.Errorf("secretbox: key %q must be %d bytes, got %d", k.ID, KeySize, len(k.Secret))
+		return fmt.Errorf("key %q must be %d bytes, got %d", k.ID, KeySize, len(k.Secret))
 	}
 	if subtle.ConstantTimeCompare(k.Secret, make([]byte, KeySize)) == 1 {
-		return fmt.Errorf("secretbox: key %q is all zeros", k.ID)
+		return fmt.Errorf("key %q is all zeros", k.ID)
 	}
 	return nil
 }
@@ -186,10 +214,10 @@ func newKeyring(cfg Config, info string) (*keyring, error) {
 	seen := make([][]byte, 0, len(cfg.Keys))
 	for i, k := range cfg.Keys {
 		if err := checkKeyID(k.ID); err != nil {
-			return nil, fmt.Errorf("key %d: %w", i, err)
+			return nil, fmt.Errorf("secretbox: key %d: %w", i, err)
 		}
 		if err := checkSecret(k); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("secretbox: %w", err)
 		}
 		if _, dup := kr.keys[k.ID]; dup {
 			return nil, fmt.Errorf("secretbox: duplicate key ID %q", k.ID)
