@@ -114,7 +114,8 @@ return 0
 // LocalConfig configures the in-process L1 tier.
 type LocalConfig struct {
 	// MaxSize is the maximum number of entries. Exactly one of MaxSize and
-	// MaxWeight must be > 0.
+	// MaxWeight must be > 0. Both limits are enforced by asynchronous
+	// eviction, so L1 can exceed them for about a second.
 	MaxSize int
 	// MaxWeight bounds the sum of entry weights given by Config.Weigher,
 	// e.g. bytes. Use it when value sizes vary widely.

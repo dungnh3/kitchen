@@ -537,6 +537,8 @@ func TestMaxWeight(t *testing.T) {
 		for i := range 5 {
 			_ = c.Set(ctx, fmt.Sprint(i), "12345") // 5 × 5 > 10
 		}
+		// Eviction is asynchronous: let otter's periodic clean-up run (fake clock).
+		time.Sleep(2 * time.Second)
 		synctest.Wait()
 		n := 0
 		for i := range 5 {

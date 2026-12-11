@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	cloud.google.com/go/storage v1.71.0
-	github.com/dungnh3/kitchen v0.2.0
+	github.com/dungnh3/kitchen v0.3.0
 	github.com/fsouza/fake-gcs-server v1.56.1
 	google.golang.org/api v0.316.0
 )

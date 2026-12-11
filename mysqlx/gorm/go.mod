@@ -3,8 +3,8 @@ module github.com/dungnh3/kitchen/mysqlx/gorm
 go 1.26.0
 
 require (
-	github.com/dungnh3/kitchen v0.2.0
-	github.com/dungnh3/kitchen/log/gormlog v0.2.0
+	github.com/dungnh3/kitchen v0.3.0
+	github.com/dungnh3/kitchen/log/gormlog v0.3.0
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/mysql v0.45.0

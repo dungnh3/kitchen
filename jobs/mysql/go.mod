@@ -3,8 +3,8 @@ module github.com/dungnh3/kitchen/jobs/mysql
 go 1.26.0
 
 require (
-	github.com/dungnh3/kitchen v0.2.0
-	github.com/dungnh3/kitchen/mysqlx/gorm v0.2.0
+	github.com/dungnh3/kitchen v0.3.0
+	github.com/dungnh3/kitchen/mysqlx/gorm v0.3.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/mysql v0.45.0
 	go.uber.org/goleak v1.3.0
@@ -27,7 +27,7 @@ require (
 	github.com/distribution/reference v0.6.0 // indirect
 	github.com/docker/go-connections v0.8.2 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
-	github.com/dungnh3/kitchen/log/gormlog v0.2.0 // indirect
+	github.com/dungnh3/kitchen/log/gormlog v0.3.0 // indirect
 	github.com/ebitengine/purego v0.10.1 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect

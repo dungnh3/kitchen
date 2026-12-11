@@ -29,7 +29,7 @@ var templatesFS embed.FS
 // Versions written into generated services. Bump them together with the
 // golden files (go test ./... -update).
 const (
-	defaultKitchenVersion = "v0.2.0"
+	defaultKitchenVersion = "v0.3.0"
 	goDirective           = "1.26.0"
 	goImage               = "1.27-alpine3.24"
 	runtimeImage          = "gcr.io/distroless/static-debian13:nonroot"

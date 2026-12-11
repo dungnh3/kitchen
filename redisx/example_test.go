@@ -91,7 +91,7 @@ func ExampleForEachShard() {
 	n := 0
 	err = redisx.ForEachShard(ctx, rdb, func(ctx context.Context, shard redis.UniversalClient) error {
 		it := shard.Scan(ctx, 0, match, 100).Iterator()
-		for it.Next(ctx) {
+		for range it.Vals(ctx) {
 			n++ // calls are serialised: no lock needed
 		}
 		return it.Err()

@@ -353,6 +353,7 @@ updates L1 when Redis fails.
 - Give each cache its own `Prefix`, and make no prefix a prefix of
   another's (`u:` and `u:a`), or `DeleteByPrefix` crosses caches.
 - Use `MaxWeight` + `Weigher` when values vary a lot in size.
+- `MaxSize` and `MaxWeight` are enforced by asynchronous eviction: L1 can exceed them for about a second, so leave memory headroom.
 - Concurrent callers of one key share the first caller's loader and ctx
   values: never make the loaded value depend on who asks.
 - Alert on `cache.result=error` or `skipped` for `cache.tier=l2`.

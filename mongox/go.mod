@@ -3,7 +3,7 @@ module github.com/dungnh3/kitchen/mongox
 go 1.26.0
 
 require (
-	github.com/dungnh3/kitchen v0.2.0
+	github.com/dungnh3/kitchen v0.3.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/mongodb v0.45.0
 	go.opentelemetry.io/otel v1.47.0

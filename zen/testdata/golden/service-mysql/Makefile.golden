@@ -89,7 +89,7 @@ mock:
 
 # Move the kitchen modules to KITCHEN_VERSION (a release, or a branch such
 # as main) and tidy go.mod.
-KITCHEN_VERSION ?= v0.2.0
+KITCHEN_VERSION ?= v0.3.0
 tools:
 	go get github.com/dungnh3/kitchen@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/auth@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/otelx/prometheus@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/otelx/sdk@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/mysqlx/gorm@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/jobs/mysql@$(KITCHEN_VERSION) github.com/dungnh3/kitchen/ratelimit/redis@$(KITCHEN_VERSION) 
 	go mod tidy
