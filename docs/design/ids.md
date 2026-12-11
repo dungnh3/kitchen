@@ -36,12 +36,15 @@ var ErrInvalid = errs.New(codes.InvalidArgument, "INVALID_ID", errs.Message("inv
 ```
 
 - **No error from `New`.** `crypto/rand` cannot fail since Go 1.24 (it
-  crashes the program instead), so `google/uuid.NewV7` cannot either; `New`
-  still falls back to a v4 ID if it ever reports one, so it never returns
-  the nil ID.
+  crashes the program instead), so `google/uuid.NewV7` cannot fail with its default source; `New`
+  reads `crypto/rand` directly if google/uuid's process-wide source (which
+  only `uuid.SetRand` could break, and kitchen never calls it) ever
+  reports an error, so it never returns the nil ID.
 - **Ordering.** IDs from one process are strictly increasing, including
-  within a millisecond, unless the wall clock moves backwards. Across
-  processes they are ordered to the millisecond only.
+  within a millisecond and when the wall clock moves backwards: google/uuid
+  never reuses an earlier timestamp. `Time` can therefore run ahead of the
+  wall clock (by n/4096 ms after a burst of n IDs, or by as far as the clock
+  stepped back). Across processes they are ordered to the millisecond only.
 - **SQL.** `Value` writes the canonical string, which Postgres `uuid`, MySQL
   `CHAR(36)` and `TEXT` columns all accept. The zero ID is refused (`Value`
   returns `ErrInvalid`): writing the nil UUID is almost always a missing
@@ -49,8 +52,10 @@ var ErrInvalid = errs.New(codes.InvalidArgument, "INVALID_ID", errs.Message("inv
   string, 36 text bytes or 16 raw bytes; `NULL` is an error (use
   `sql.Null[ids.ID]`).
 - **JSON.** Through `MarshalText`/`UnmarshalText`: a JSON string, parsed
-  strictly. `null` leaves the value unchanged (encoding/json behaviour);
-  use `*ids.ID` for optional fields.
+  strictly. `null` leaves the value unchanged (encoding/json behaviour).
+  Optional fields use `omitzero` or `*ids.ID`; `omitempty` writes a zero ID
+  as the nil UUID, which Unmarshal rejects (kept on purpose: the text form
+  of every ID is canonical, and the nil UUID is never valid input).
 - **Errors.** `ErrInvalid` is an `errs` sentinel (InvalidArgument, reason
   `INVALID_ID`, English and Vietnamese messages in `i18n`). The input is kept
   in the wrapped cause (logs only), truncated to 64 bytes, never in the

@@ -167,8 +167,8 @@ func TestNewFrozenClock(t *testing.T) {
 // TestNewClockBackwards generates an ID on the real clock, then more inside
 // a synctest bubble whose clock reads 2000-01-01, far in the past.
 // google/uuid keeps its last timestamp in the process, so IDs keep
-// increasing (stronger than the package doc's "unless the wall clock moves
-// backwards"), and their Time is the last timestamp, not the clock.
+// increasing, as the package doc says, and their Time is the last
+// timestamp, not the clock.
 func TestNewClockBackwards(t *testing.T) {
 	before := ids.New()
 	synctest.Test(t, func(t *testing.T) {
@@ -337,23 +337,32 @@ func TestRoundTrips(t *testing.T) {
 			t.Fatalf("Marshal = %s, %v", b, err)
 		}
 	})
-	t.Run("zero/json omitempty", func(t *testing.T) {
-		// omitempty never omits an array, so a zero ID is written as the
-		// nil UUID, which Unmarshal then rejects: a struct a service
-		// marshals cannot be read back by the same type.
+	t.Run("zero/json optional fields", func(t *testing.T) {
+		// Documented behaviour: optional IDs use omitzero or *ids.ID. Both
+		// round-trip a missing ID. omitempty never omits an array, so it
+		// writes the nil UUID, which Unmarshal rejects (I4).
 		type doc struct {
-			ID ids.ID `json:"id,omitempty"`
+			Zero  ids.ID  `json:"zero,omitzero"`
+			Ptr   *ids.ID `json:"ptr,omitempty"`
+			Empty ids.ID  `json:"empty,omitempty"`
 		}
 		b, err := json.Marshal(doc{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var back doc
-		if err := json.Unmarshal(b, &back); err != nil {
-			t.Skipf("BUG: zero ids.ID with omitempty marshals as %s and fails to unmarshal: %v", b, err)
+		if want := `{"empty":"` + nilUUID + `"}`; string(b) != want {
+			t.Fatalf("Marshal = %s, want %s", b, want)
 		}
-		if !back.ID.IsZero() {
-			t.Fatalf("round trip = %s", back.ID)
+		var back struct {
+			Zero ids.ID  `json:"zero,omitzero"`
+			Ptr  *ids.ID `json:"ptr,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(`{}`), &back); err != nil || !back.Zero.IsZero() || back.Ptr != nil {
+			t.Fatalf("omitzero/pointer round trip = %+v, %v", back, err)
+		}
+		var empty doc
+		if err := json.Unmarshal(b, &empty); !errors.Is(err, ids.ErrInvalid) {
+			t.Fatalf("omitempty output must be rejected, got %v", err)
 		}
 	})
 	t.Run("zero/text does not round-trip", func(t *testing.T) {

@@ -49,8 +49,10 @@ What you get by default:
 - **New never fails** and never returns the zero ID.
 - **Ordering.** IDs from one process strictly increase, also within one
   millisecond (a 12-bit sub-millisecond counter). Across processes they are
-  ordered to the millisecond. If the wall clock moves backwards, new IDs can
-  sort before older ones; they are still unique.
+  ordered to the millisecond. If the wall clock moves backwards, IDs still
+  increase: the generator never reuses an earlier timestamp. `Time` then
+  runs ahead of the wall clock, as it also does by up to n/4096 ms after a
+  burst of n IDs in one millisecond.
 - **Strict parsing.** Only the 36-character hyphenated form, in any case,
   with the RFC 9562 variant and a version from 1 to 8. Braces, `urn:uuid:`,
   32 hex digits, the nil UUID and the max UUID are rejected. So one ID has
@@ -100,11 +102,15 @@ if _, err := ids.Parse(agentID); err != nil {
 ### JSON
 
 `ID` implements `encoding.TextMarshaler`, so in JSON it is a string, parsed
-with the same strict rules. Use `*ids.ID` for optional fields.
+with the same strict rules. Optional fields use `omitzero` or `*ids.ID`.
+Never use `omitempty` on an `ids.ID`: it does not omit an array, so a zero ID
+is written as the nil UUID `00000000-…`, which `Unmarshal` then rejects with
+`INVALID_ID`.
 
 ```go
 type Item struct {
 	ID     ids.ID  `json:"id"`
+	Owner  ids.ID  `json:"owner,omitzero"`   // optional: omitzero, never omitempty
 	Parent *ids.ID `json:"parent,omitempty"` // optional: a pointer
 }
 b, _ := json.Marshal(Item{ID: ids.MustParse("0193b8a2-7c4e-7d3a-9f1e-2b6c8d0e4f5a")})

@@ -75,6 +75,7 @@ func ExampleID_Time() {
 func ExampleID_MarshalText() {
 	type Item struct {
 		ID     ids.ID  `json:"id"`
+		Owner  ids.ID  `json:"owner,omitzero"`   // optional: omitzero, never omitempty
 		Parent *ids.ID `json:"parent,omitempty"` // optional: a pointer
 	}
 	b, _ := json.Marshal(Item{ID: ids.MustParse("0193b8a2-7c4e-7d3a-9f1e-2b6c8d0e4f5a")})

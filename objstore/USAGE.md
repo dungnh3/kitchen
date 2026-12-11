@@ -129,7 +129,11 @@ provider defaults to the global one, which `otelx/sdk` sets up; pass
 Build keys with `NewObjectKey(ext, prefix...)`. It returns
 `<prefix>/<YYYYMMDD UTC>/<id><ext>`, where `<id>` is a new `ids.ID`
 (UUIDv7, see [ids](../ids/USAGE.md)) and the date is its creation date:
-unique, sortable by time, URL-safe.
+unique, sortable by time, URL-safe. The date folder comes from the ID's
+time, not from a separate clock read. The ID time can run slightly ahead
+of the wall clock, so a key made just before midnight UTC can land in the
+next day's folder; never derive a lifecycle rule or a report boundary that
+needs the exact upload day from the folder.
 Never build a key from a raw file name the user sent.
 `ExtensionByType` and `Category` turn a MIME type into `.png` and `image`.
 `PublicURL(base, key)` joins a CDN base and a key, escaping each segment.

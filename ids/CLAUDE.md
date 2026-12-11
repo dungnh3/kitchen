@@ -28,8 +28,10 @@ format is a contract.
 - The rejected input goes only in the wrapped cause, truncated to 64 bytes,
   never in the client message.
 
-## SQL
+## Encoding and SQL
 
+- `MarshalText` writes the zero ID as the nil UUID, which `UnmarshalText`
+  rejects. Keep both; optional JSON fields use `omitzero` or `*ids.ID`.
 - `Value` refuses the zero ID, and `Scan` refuses `NULL`. Nullable columns
   use `sql.Null[ids.ID]`. Do not relax either to make a caller's code easier.
 
@@ -39,3 +41,8 @@ format is a contract.
   Go 1.27, replace it with the standard library `uuid` package inside this
   package only, with no API change.
 - No options, no package-level state of our own, no `EnableRandPool`.
+- Never call `uuid.SetRand` (here, in tests or anywhere else): it replaces
+  the random source for the whole process, including every other caller
+  of google/uuid. `New` falls back to `crypto/rand` only as a guard.
+- When the wall clock moves backwards, IDs still increase; `Time` then runs
+  ahead of the clock. Keep `TestNewClockBackwards` green.

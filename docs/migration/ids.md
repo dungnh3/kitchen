@@ -99,8 +99,17 @@ is from a handler.
 
 ## Recipes
 
+> **Warning: review every call site before you rewrite it.** Some code uses
+> `uuid.New()` (a random v4) as a secret: invite codes, password reset
+> links, email verification and API tokens, share links. An `ids` ID is not
+> a secret. It reveals its creation time to the millisecond and has only
+> 62 random bits (a v4 has 122), so the rewrite below would silently make
+> those values guessable. Secrets come from `crypto/rand` (for example
+> `rand.Text()`), and secrets you store use kitchen `secretbox` (once it lands); never `ids`.
+> Rewrite only IDs that name records.
+
 ```bash
-# google/uuid generation (review each hit: nil checks, Parse call sites)
+# google/uuid generation: ONLY after the review above (nil checks, Parse call sites)
 gofmt -r 'uuid.NewString() -> ids.New().String()' -w .
 gofmt -r 'uuid.New() -> ids.New()' -w .
 gofmt -r 'uuid.Parse(a) -> ids.Parse(a)' -w .

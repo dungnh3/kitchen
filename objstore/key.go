@@ -15,7 +15,9 @@ import (
 // NewObjectKey(".png", "image") →
 // "image/20251120/019aa0e5-6a00-7c3e-8f2b-1d4e5a6b7c8d.png".
 // ext may be given with or without the leading dot; empty ext adds none.
-// Keys sort by creation time and are safe in URLs.
+// Keys sort by creation time and are safe in URLs. The date comes from the
+// ID's time, which can run slightly ahead of the wall clock, so a key made
+// just before midnight UTC can land in the next day's folder.
 func NewObjectKey(ext string, prefix ...string) string {
 	if ext != "" && !strings.HasPrefix(ext, ".") {
 		ext = "." + ext

@@ -8,17 +8,23 @@
 //	id := ids.New()                  // 0193b8a2-7c4e-7d3a-9f1e-2b6c8d0e4f5a
 //	got, err := ids.Parse(req.Id)    // err matches ids.ErrInvalid (400)
 //
-// IDs from one process are strictly increasing, even within a millisecond,
-// unless the wall clock moves backwards. Parse accepts only the canonical
+// IDs from one process are strictly increasing, even within a millisecond
+// and when the wall clock moves backwards: the generator never reuses an
+// earlier timestamp. So Time can run ahead of the wall clock, by up to
+// n/4096 ms after a burst of n IDs, or by as far as the clock stepped back.
+// Parse accepts only the canonical
 // 36-character form, of any RFC 9562 version (v4 IDs from gen_random_uuid
 // parse too), and rejects the nil and max UUIDs. String is always lowercase.
 //
 // ID implements encoding.TextMarshaler (so JSON is a string), sql.Scanner
 // and driver.Valuer. Value refuses the zero ID; use sql.Null[ids.ID] for
-// nullable columns.
+// nullable columns. Optional JSON fields use `json:",omitzero"` or *ids.ID,
+// never omitempty: omitempty does not omit an array, so a zero ID is
+// written as the nil UUID, which Unmarshal rejects.
 package ids
 
 import (
+	"crypto/rand"
 	"database/sql/driver"
 	"encoding/hex"
 	"errors"
@@ -55,9 +61,11 @@ const maxEcho = 64
 func New() ID {
 	u, err := uuid.NewV7()
 	if err != nil {
-		// Unreachable: crypto/rand never reports an error since Go 1.24.
-		// Fall back to a random v4 ID rather than return the nil ID.
-		u = uuid.New()
+		// NewV7 reads google/uuid's process-wide random source, which can
+		// only fail if someone replaced it with uuid.SetRand (forbidden, see
+		// CLAUDE.md). Read crypto/rand directly instead: its Read never
+		// returns an error since Go 1.24, so neither does this call.
+		u, _ = uuid.NewV7FromReader(rand.Reader)
 	}
 	return ID(u)
 }
